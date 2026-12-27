@@ -59,9 +59,10 @@ const server = http.createServer((req, res) => {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME[ext] || 'application/octet-stream';
 
-  const isMutable = pathname === '/index.html' || pathname === '/sw.js' || pathname === '/manifest.webmanifest';
+  const isDownload = pathname.startsWith('/downloads/');
+  const isMutable = isDownload || pathname === '/index.html' || pathname === '/sw.js' || pathname === '/manifest.webmanifest';
   const cacheControl = isMutable
-    ? 'no-cache, must-revalidate'
+    ? 'no-store, no-cache, must-revalidate'
     : pathname.startsWith('/assets/')
       ? 'public, max-age=31536000, immutable'
       : 'public, max-age=86400';
@@ -71,7 +72,7 @@ const server = http.createServer((req, res) => {
     'Cache-Control': cacheControl,
     'X-Content-Type-Options': 'nosniff',
   };
-  if (pathname.startsWith('/downloads/')) {
+  if (isDownload) {
     headers['Content-Disposition'] = `attachment; filename="${path.basename(filePath)}"`;
   }
   res.writeHead(200, headers);

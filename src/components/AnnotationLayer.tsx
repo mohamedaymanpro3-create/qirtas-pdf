@@ -44,7 +44,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onDeleteAnnotation,
   onRequestLinkUrl,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  // طبقتا كانفس منفصلتان للسرعة الفائقة (60fps):
+  // 1) طبقة العناصر المحفوظة (تُعاد رسمها فقط عند تعديل العناصر)
+  const committedCanvasRef = useRef<HTMLCanvasElement>(null);
+  // 2) طبقة الرسم المباشر الحالية (تُرسم فيها الضربة النشطة فقط!)
+  const liveCanvasRef = useRef<HTMLCanvasElement>(null);
   const laserCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const drawingRef = useRef<{
@@ -56,10 +60,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     currY: number;
     moveId?: string;
     moveStart?: { x: number; y: number };
-    origBox?: { x: number; y: number; w: number; h: number };
     origAnn?: PageAnnotation;
   }>({ active: false, points: [], startX: 0, startY: 0, currX: 0, currY: 0 });
 
+  const liveRafRef = useRef<number | null>(null);
   const laserTrailRef = useRef<Array<{ x: number; y: number; t: number }>>([]);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [imgCacheVersion, setImgCacheVersion] = useState(0);
@@ -68,7 +72,6 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const { tool, color, size, nibAngle, fontSize, fontFamily, palmRejection, pressureSensitivity } =
     toolSettings;
 
-  // تحميل الصور والتوقيعات المضمنة داخل الصفحة
   useEffect(() => {
     for (const ann of annotations) {
       if ((ann.type === 'image' || ann.type === 'signature') && !imgCacheRef.current.has(ann.dataUrl)) {
@@ -82,14 +85,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     }
   }, [annotations]);
 
-  // إعادة رسم طبقة العناصر
-  const redraw = React.useCallback(() => {
-    const canvas = canvasRef.current;
+  // إعادة رسم العناصر المحفوظة فقط عند تغيّر القائمة أو الأبعاد
+  useEffect(() => {
+    const canvas = committedCanvasRef.current;
     if (!canvas || width <= 0 || height <= 0) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+    const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth <= 768 ? 1.5 : 2);
+    const targetW = Math.floor(width * dpr);
+    const targetH = Math.floor(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -134,21 +139,46 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       }
     }
 
-    // رسم معاينة الضربة أو الشكل الحالي أثناء السحب
-    const dr = drawingRef.current;
-    if (dr.active) {
+    if (selectedId && tool === 'select') {
+      const sel = annotations.find((a) => a.id === selectedId && !a.hidden);
+      if (sel) {
+        const b = getAnnotationBounds(sel);
+        ctx.save();
+        ctx.strokeStyle = sel.locked ? '#c26d06' : '#0f6b5d';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash(sel.locked ? [3, 3] : [6, 3]);
+        ctx.strokeRect(b.x * width, b.y * height, b.w * width, b.h * height);
+        ctx.restore();
+      }
+    }
+  }, [annotations, width, height, selectedId, tool, imgCacheVersion]);
+
+  // رسم الضربة الحية فقط بسرعة 60fps بدون إعادة رسم الصفحة كلها
+  const scheduleLiveDraw = React.useCallback(() => {
+    if (liveRafRef.current !== null) return;
+    liveRafRef.current = requestAnimationFrame(() => {
+      liveRafRef.current = null;
+      const canvas = liveCanvasRef.current;
+      if (!canvas || width <= 0 || height <= 0) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth <= 768 ? 1.5 : 2);
+      const targetW = Math.floor(width * dpr);
+      const targetH = Math.floor(height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+
+      const dr = drawingRef.current;
+      if (!dr.active) return;
+
       if (tool === 'pen' || tool === 'calligraphy' || tool === 'highlighter') {
         drawStrokeAnnotation(
           ctx,
-          {
-            id: 'preview',
-            pageNumber,
-            type: tool,
-            color,
-            size,
-            nibAngle,
-            points: dr.points,
-          },
+          { id: 'live', pageNumber, type: tool, color, size, nibAngle, points: dr.points },
           width,
           height,
         );
@@ -156,7 +186,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         drawShape(
           ctx,
           {
-            id: 'preview',
+            id: 'live',
             pageNumber,
             type: tool as ShapeAnnotation['type'],
             color,
@@ -183,28 +213,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         ctx.strokeRect(rx, ry, rw, rh);
         ctx.restore();
       }
-    }
+    });
+  }, [width, height, pageNumber, tool, color, size, nibAngle]);
 
-    // إطار تحديد العنصر المختار
-    if (selectedId && tool === 'select') {
-      const sel = annotations.find((a) => a.id === selectedId && !a.hidden);
-      if (sel) {
-        const b = getAnnotationBounds(sel);
-        ctx.save();
-        ctx.strokeStyle = sel.locked ? '#c26d06' : '#0f6b5d';
-        ctx.lineWidth = 1.8;
-        ctx.setLineDash(sel.locked ? [3, 3] : [6, 3]);
-        ctx.strokeRect(b.x * width, b.y * height, b.w * width, b.h * height);
-        ctx.restore();
-      }
-    }
-  }, [annotations, width, height, pageNumber, tool, color, size, nibAngle, selectedId, imgCacheVersion]);
+  const clearLiveCanvas = () => {
+    const c = liveCanvasRef.current;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, c.width, c.height);
+  };
 
-  useEffect(() => {
-    redraw();
-  }, [redraw]);
-
-  // حلقة حركة مؤشر الليزر
   useEffect(() => {
     if (tool !== 'laser') return;
     let raf = 0;
@@ -236,10 +254,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             ctx.beginPath();
             ctx.arc(head.x * width, head.y * height, 5, 0, Math.PI * 2);
             ctx.fillStyle = '#ef4444';
-            ctx.shadowColor = '#ef4444';
-            ctx.shadowBlur = 14;
             ctx.fill();
-            ctx.shadowBlur = 0;
           }
         }
       }
@@ -250,12 +265,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   }, [tool, width, height]);
 
   const toNorm = (e: React.PointerEvent): NormalizedPoint => {
-    const rect = canvasRef.current!.getBoundingClientRect();
+    const rect = liveCanvasRef.current!.getBoundingClientRect();
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     const rawP = e.pressure && e.pressure > 0 ? e.pressure : 0.5;
-    const p = pressureSensitivity ? rawP : 0.5;
-    return { x, y, p };
+    return { x, y, p: pressureSensitivity ? rawP : 0.5 };
   };
 
   const shouldIgnorePalm = (e: React.PointerEvent) =>
@@ -344,7 +358,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       currY: pt.y,
     };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    redraw();
+    scheduleLiveDraw();
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -400,17 +414,18 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       drawingRef.current.currX = pt.x;
       drawingRef.current.currY = pt.y;
     }
-    redraw();
+    scheduleLiveDraw();
   };
 
   const onPointerUp = () => {
     const dr = drawingRef.current;
     if (!dr.active) return;
     dr.active = false;
+    clearLiveCanvas();
 
     if (tool === 'pen' || tool === 'calligraphy' || tool === 'highlighter') {
       if (dr.points.length >= 1) {
-        const ann: StrokeAnnotation = {
+        onAddAnnotation({
           id: `stk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           pageNumber,
           type: tool,
@@ -419,13 +434,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           nibAngle: tool === 'calligraphy' ? nibAngle : undefined,
           points: dr.points,
           zIndex: annotations.length + 1,
-        };
-        onAddAnnotation(ann);
+        });
       }
     } else if (tool.startsWith('shape-')) {
-      const dist = Math.hypot(dr.currX - dr.startX, dr.currY - dr.startY);
-      if (dist > 0.012) {
-        const ann: ShapeAnnotation = {
+      if (Math.hypot(dr.currX - dr.startX, dr.currY - dr.startY) > 0.012) {
+        onAddAnnotation({
           id: `shp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           pageNumber,
           type: tool as ShapeAnnotation['type'],
@@ -436,8 +449,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           x2: dr.currX,
           y2: dr.currY,
           zIndex: annotations.length + 1,
-        };
-        onAddAnnotation(ann);
+        });
       }
     } else if (tool === 'link') {
       const rw = Math.abs(dr.currX - dr.startX);
@@ -454,7 +466,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       const rw = Math.abs(dr.currX - dr.startX);
       const rh = Math.abs(dr.currY - dr.startY);
       if (rw > 0.012 && rh > 0.012) {
-        const ann: RedactAnnotation = {
+        onAddAnnotation({
           id: `red-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           pageNumber,
           type: 'redact',
@@ -463,13 +475,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           width: rw,
           height: rh,
           zIndex: annotations.length + 1,
-        };
-        onAddAnnotation(ann);
+        });
       }
     }
 
     drawingRef.current = { active: false, points: [], startX: 0, startY: 0, currX: 0, currY: 0 };
-    redraw();
   };
 
   const isInteractive = tool !== 'read';
@@ -505,28 +515,24 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       }}
     >
       <canvas
-        ref={canvasRef}
-        style={{ width: '100%', height: '100%', display: 'block' }}
+        ref={committedCanvasRef}
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
+      />
+      <canvas
+        ref={liveCanvasRef}
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       />
-
       {tool === 'laser' && (
         <canvas
           ref={laserCanvasRef}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            pointerEvents: 'none',
-          }}
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
         />
       )}
 
-      {/* صناديق النص القابلة للتحرير المباشر */}
       {textAnnotations.map((t) => {
         const isEditing = editingTextId === t.id && !t.locked;
         const scaledFont = t.fontSize * (width / 595);
@@ -605,7 +611,6 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         );
       })}
 
-      {/* الروابط القابلة للنقر في وضع القراءة */}
       {tool === 'read' &&
         linkAnnotations.map((lk) => (
           <a

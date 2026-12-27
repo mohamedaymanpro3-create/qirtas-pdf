@@ -189,6 +189,33 @@ export function App() {
       setDocs(loadedDocs);
       setSavedSignatures(loadedSigs);
 
+      // فحص إن كان هناك ملف PDF قادم من واتساب أو مدير الملفات (Open With) على أندرويد
+      const openIncomingIfAny = async (): Promise<boolean> => {
+        const bridge = (window as unknown as { QirtasAndroid?: { hasNativePdfRenderer?: () => boolean } }).QirtasAndroid;
+        if (!bridge) return false;
+        try {
+          const metaRes = await fetch('/__incoming_pdf/meta');
+          if (!metaRes.ok) return false;
+          const info = (await metaRes.json()) as { hasFile?: boolean; name?: string };
+          if (!info.hasFile) return false;
+          const dataRes = await fetch('/__incoming_pdf/data');
+          if (!dataRes.ok) return false;
+          const bytes = new Uint8Array(await dataRes.arrayBuffer());
+          await persistNewDocument(info.name || 'ملف مستورد.pdf', bytes);
+          pushToast(`تم فتح «${info.name || 'ملف مستورد.pdf'}» وحفظه محليًا.`, 'success');
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      (window as unknown as { __qirtasOpenIncomingPdf?: () => void }).__qirtasOpenIncomingPdf = () => {
+        openIncomingIfAny().catch(() => {});
+      };
+
+      const openedIncoming = await openIncomingIfAny();
+      if (openedIncoming) return;
+
       const lastId = await getLastOpenDocId();
       if (lastId) {
         const lastMeta = loadedDocs.find((d) => d.id === lastId);

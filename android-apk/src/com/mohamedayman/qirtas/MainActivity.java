@@ -5,6 +5,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.res.AssetManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
@@ -14,6 +15,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.View;
 import android.webkit.JavascriptInterface;
@@ -146,10 +148,82 @@ public class MainActivity extends Activity {
         try {
             server = new LocalAssetServer(getAssets(), "www", getCacheDir());
             int port = server.start();
+            handleIncomingIntent(getIntent(), false);
             webView.loadUrl("http://127.0.0.1:" + port + "/index.html");
         } catch (IOException e) {
             Toast.makeText(this, "تعذّر تشغيل الخادم المحلي داخل التطبيق", Toast.LENGTH_LONG).show();
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent, true);
+    }
+
+    private void handleIncomingIntent(Intent intent, boolean notifyJs) {
+        if (intent == null || server == null) return;
+        String action = intent.getAction();
+        Uri pdfUri = null;
+
+        if (Intent.ACTION_VIEW.equals(action)) {
+            pdfUri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pdfUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            } else {
+                pdfUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            }
+        }
+
+        if (pdfUri == null) return;
+
+        try {
+            String displayName = queryDisplayName(pdfUri);
+            if (displayName == null || displayName.trim().isEmpty()) {
+                displayName = "ملف مستورد.pdf";
+            } else if (!displayName.toLowerCase().endsWith(".pdf")) {
+                displayName = displayName + ".pdf";
+            }
+
+            File incoming = new File(getCacheDir(), "qirtas_incoming.pdf");
+            try (InputStream is = getContentResolver().openInputStream(pdfUri);
+                 FileOutputStream fos = new FileOutputStream(incoming)) {
+                if (is == null) return;
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    fos.write(buf, 0, n);
+                }
+            }
+
+            server.setIncomingPdf(incoming, displayName);
+            if (notifyJs && webView != null) {
+                webView.post(() ->
+                    webView.evaluateJavascript("window.__qirtasOpenIncomingPdf && window.__qirtasOpenIncomingPdf();", null)
+                );
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "تعذّر فتح ملف PDF من التطبيق الخارجي", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0) return cursor.getString(idx);
+                }
+            } catch (Exception ignored) {}
+        }
+        String last = uri.getLastPathSegment();
+        if (last != null) {
+            int slash = last.lastIndexOf('/');
+            return slash >= 0 ? last.substring(slash + 1) : last;
+        }
+        return null;
     }
 
     @Override
@@ -246,6 +320,18 @@ public class MainActivity extends Activity {
         private PdfRenderer pdfRenderer;
         private ParcelFileDescriptor pdfFd;
         private int activePdfVersion = 0;
+
+        // ملف PDF وارد من واتساب أو مدير الملفات (Open With / Share)
+        private final Object incomingLock = new Object();
+        private File incomingPdfFile;
+        private String incomingPdfName;
+
+        void setIncomingPdf(File file, String name) {
+            synchronized (incomingLock) {
+                this.incomingPdfFile = file;
+                this.incomingPdfName = name;
+            }
+        }
 
         private static final Map<String, String> MIME = new HashMap<>();
         static {
@@ -402,6 +488,41 @@ public class MainActivity extends Activity {
                     query = fullUrl.substring(q + 1);
                 }
                 rawPath = URLDecoder.decode(rawPath, "UTF-8");
+
+                // 0) تسليم ملف PDF الوارد من واتساب / مدير الملفات / تطبيق آخر
+                if (rawPath.equals("/__incoming_pdf/meta")) {
+                    String json;
+                    synchronized (incomingLock) {
+                        if (incomingPdfFile != null && incomingPdfFile.exists()) {
+                            String safe = String.valueOf(incomingPdfName).replace("\\", "\\\\").replace("\"", "\\\"");
+                            json = "{\"hasFile\":true,\"name\":\"" + safe + "\"}";
+                        } else {
+                            json = "{\"hasFile\":false}";
+                        }
+                    }
+                    sendBytes(out, "application/json; charset=utf-8", json.getBytes("UTF-8"));
+                    return;
+                }
+
+                if (rawPath.equals("/__incoming_pdf/data")) {
+                    byte[] data = null;
+                    synchronized (incomingLock) {
+                        if (incomingPdfFile != null && incomingPdfFile.exists()) {
+                            try (InputStream fis = new BufferedInputStream(new java.io.FileInputStream(incomingPdfFile))) {
+                                data = readAll(fis);
+                            }
+                            // مسح الحالة بعد التسليم حتى لا يُعاد فتح نفس الملف عند تحديث الصفحة
+                            incomingPdfFile = null;
+                            incomingPdfName = null;
+                        }
+                    }
+                    if (data == null) {
+                        send404(out);
+                        return;
+                    }
+                    sendBytes(out, "application/pdf", data);
+                    return;
+                }
 
                 // 1) تحميل ملف PDF داخل محرك Android PdfRenderer الأصلي (يدعم Content-Length و chunked)
                 if (rawPath.equals("/__native_pdf/load") && method.equalsIgnoreCase("POST")) {

@@ -59,6 +59,7 @@ import {
   Hand,
   NotebookPen,
   Replace,
+  Maximize2,
 } from 'lucide-react';
 import type {
   AppPreferences,
@@ -342,6 +343,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [sidebarOpen, setSidebarOpen] = useState(window.innerWidth > 900);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('thumbnails');
   const [showWhiteboard, setShowWhiteboard] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
@@ -605,7 +607,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   return (
     <div
-      className="reader-shell"
+      className={`reader-shell ${focusMode ? 'focus-mode' : ''}`}
       onClick={() => {
         setMoreMenuOpen(false);
         setFilterMenuOpen(false);
@@ -1001,6 +1003,20 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <button
             className="icon-btn"
             style={{ width: 30, height: 30 }}
+            onClick={() => {
+              setFocusMode(true);
+              setSidebarOpen(false);
+              setShowWhiteboard(false);
+            }}
+            title="عرض PDF على كامل الشاشة"
+            aria-label="ملء الشاشة"
+          >
+            <Maximize2 size={15} />
+          </button>
+
+          <button
+            className="icon-btn"
+            style={{ width: 30, height: 30 }}
             onClick={() => onUpdatePrefs({ theme: prefs.theme === 'dark' ? 'light' : 'dark' })}
             aria-label="تبديل الوضع الليلي"
           >
@@ -1011,10 +1027,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
       {/* مساحة العمل */}
       <div className="reader-body">
-        {sidebarOpen && (
-          <>
-            <div className="mobile-backdrop" onClick={() => setSidebarOpen(false)} />
-            <aside className="reader-sidebar" aria-label="اللوحة الجانبية">
+        {sidebarOpen && <div className="curtain-backdrop" onClick={() => setSidebarOpen(false)} />}
+        <div className={`sidebar-curtain-wrap ${sidebarOpen && !focusMode ? 'open' : ''}`}>
+          <aside className="reader-sidebar" aria-label="اللوحة الجانبية">
               <div className="sidebar-tabs" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
                 <button className={`sidebar-tab ${sidebarTab === 'thumbnails' ? 'active' : ''}`} onClick={() => setSidebarTab('thumbnails')} style={{ fontSize: 11.5 }}>
                   المصغرات
@@ -1211,8 +1226,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 )}
               </div>
             </aside>
-          </>
-        )}
+            <button
+              className="sidebar-pull-tab"
+              onClick={() => setSidebarOpen((v) => !v)}
+              title={sidebarOpen ? 'إخفاء القائمة الجانبية' : 'إظهار القائمة الجانبية'}
+              aria-label={sidebarOpen ? 'إخفاء القائمة الجانبية' : 'إظهار القائمة الجانبية'}
+            >
+              {sidebarOpen ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
+            </button>
+        </div>
 
         <main
           ref={viewportRef}
@@ -1271,12 +1293,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           )}
         </main>
 
-        {showWhiteboard && (
+        {!focusMode && (
           <WhiteboardPanel
+            open={showWhiteboard}
             strokes={whiteboardStrokes}
             onChangeStrokes={onChangeWhiteboard}
-            onClose={() => setShowWhiteboard(false)}
+            onToggle={() => setShowWhiteboard((v) => !v)}
           />
+        )}
+
+        {focusMode && (
+          <button
+            className="fullscreen-exit-btn"
+            onClick={() => setFocusMode(false)}
+            title="إنهاء ملء الشاشة"
+          >
+            <X size={16} />
+            إظهار الأشرطة
+          </button>
         )}
       </div>
     </div>
