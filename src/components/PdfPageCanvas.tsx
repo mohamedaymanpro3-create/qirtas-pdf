@@ -6,6 +6,7 @@ import { AnnotationLayer } from './AnnotationLayer';
 
 interface PdfPageCanvasProps {
   pdfDoc: PDFDocProxy;
+  nativePdfVersion?: number;
   pageNumber: number; // 1-based
   zoom: number;
   pdfFilter: PdfReadingFilter;
@@ -27,6 +28,7 @@ interface PdfPageCanvasProps {
 
 const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   pdfDoc,
+  nativePdfVersion = 0,
   pageNumber,
   zoom,
   pdfFilter,
@@ -56,6 +58,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     height: Math.round(842 * zoom),
   });
 
+  const useNativeImg = nativePdfVersion > 0;
+  // دقة متوازنة وفائقة الوضوح لصور Android PdfRenderer (مع تحديد سقف للسرعة)
+  const nativeScale = Math.max(1.2, Math.min(2.2, zoom * 1.6));
+  const nativeImgUrl =
+    useNativeImg && (inView || isPriority)
+      ? `/__native_pdf/page?num=${pageNumber}&scale=${nativeScale.toFixed(2)}&v=${nativePdfVersion}`
+      : null;
+
   useEffect(() => {
     cachedTextItemsRef.current = null;
   }, [pdfDoc, pageNumber]);
@@ -83,7 +93,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         }
       },
       {
-        rootMargin: '260px 0px',
+        rootMargin: '320px 0px',
         threshold: [0.01, 0.35],
       },
     );
@@ -92,7 +102,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     return () => io.disconnect();
   }, [pageNumber, onVisible]);
 
-  // رسم الصفحة دفعة واحدة (بدون استدعاء getPage مرتين) مع تحديد DPR ذكي للأندرويد والموبايل
+  // حساب أبعاد الصفحة + رسم PDF.js عند عدم توفر Android PdfRenderer الأصلي
   useEffect(() => {
     if (!inView && !isPriority) return;
     let cancelled = false;
@@ -109,47 +119,46 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         const cssH = Math.floor(viewport.height);
         setSize((prev) => (prev.width === cssW && prev.height === cssH ? prev : { width: cssW, height: cssH }));
 
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+        // في تطبيق الأندرويد الأصلي: نعرض الصورة مباشرة من PdfRenderer بدون أي رسم PDF.js على الكانفس!
+        if (!useNativeImg) {
+          const canvas = canvasRef.current;
+          if (!canvas) return;
 
-        // تقليل استهلاك الذاكرة وGPU على الشاشات الصغيرة مع إبقاء الوضوح عاليًا
-        const rawDpr = window.devicePixelRatio || 1;
-        const dprCap = window.innerWidth <= 768 ? 1.5 : 2;
-        const dpr = Math.min(rawDpr, dprCap);
+          const rawDpr = window.devicePixelRatio || 1;
+          const dprCap = window.innerWidth <= 768 ? 1.5 : 2;
+          const dpr = Math.min(rawDpr, dprCap);
 
-        canvas.width = Math.floor(cssW * dpr);
-        canvas.height = Math.floor(cssH * dpr);
-        canvas.style.width = `${cssW}px`;
-        canvas.style.height = `${cssH}px`;
+          canvas.width = Math.floor(cssW * dpr);
+          canvas.height = Math.floor(cssH * dpr);
+          canvas.style.width = `${cssW}px`;
+          canvas.style.height = `${cssH}px`;
 
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (!ctx) return;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, cssW, cssH);
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (!ctx) return;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cssW, cssH);
 
-        renderTask = page.render({
-          canvasContext: ctx,
-          viewport,
-          canvas,
-        });
-
-        await renderTask.promise;
-        if (cancelled) return;
-
-        // تأجيل بناء طبقة النص حتى بعد ظهور الصورة فورًا + استخدام DocumentFragment لمنع البطء
-        const buildTextLayer = async () => {
+          renderTask = page.render({
+            canvasContext: ctx,
+            viewport,
+            canvas,
+          });
+          await renderTask.promise;
           if (cancelled) return;
-          const textLayer = textLayerRef.current;
-          if (!textLayer) return;
+        }
 
-          const trimmedQuery = searchQuery.trim();
-          // إذا لم يكن هناك بحث نشط وكانت أداة الكتابة مفعّلة لا نحتاج لبناء آلاف عناصر DOM
-          if (!trimmedQuery && toolSettings.tool !== 'read') {
-            textLayer.innerHTML = '';
-            return;
-          }
+        // نبني طبقة تظليل البحث فقط عند وجود كلمة بحث نشطة (أسرع بكثير ولا تشوّه العرض!)
+        const textLayer = textLayerRef.current;
+        if (!textLayer) return;
+        const trimmedQuery = searchQuery.trim();
+        if (!trimmedQuery) {
+          textLayer.innerHTML = '';
+          return;
+        }
 
+        const buildHighlights = async () => {
+          if (cancelled) return;
           let items = cachedTextItemsRef.current;
           if (!items) {
             const content = await page.getTextContent();
@@ -158,21 +167,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             cachedTextItemsRef.current = items;
           }
 
-          const normQuery = trimmedQuery ? normalizeText(trimmedQuery, smartArabic) : '';
+          const normQuery = normalizeText(trimmedQuery, smartArabic);
           const frag = document.createDocumentFragment();
-          const maxSpans = normQuery ? 2500 : 1200;
-          let added = 0;
-
           for (const rawItem of items) {
-            if (added >= maxSpans) break;
             const item = rawItem as { str?: string; transform: number[]; width?: number };
             if (!item.str) continue;
-
             const cleanStr = item.str.normalize('NFKC');
-            if (normQuery) {
-              const normItem = normalizeText(cleanStr, smartArabic);
-              if (!normItem.includes(normQuery)) continue;
-            }
+            const normItem = normalizeText(cleanStr, smartArabic);
+            if (!normItem.includes(normQuery)) continue;
 
             const [a, b, , , e, f] = item.transform;
             const fontHeight = Math.hypot(a, b) * zoom;
@@ -183,25 +185,16 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             span.style.left = `${viewPoint[0]}px`;
             span.style.top = `${viewPoint[1] - fontHeight * 0.85}px`;
             span.style.fontSize = `${Math.max(4, fontHeight)}px`;
-
-            if (/[\u0600-\u06FF]/.test(cleanStr)) {
-              span.dir = 'rtl';
-            }
-            if (normQuery) {
-              span.className = isActiveSearchPage ? 'search-hit-active' : 'search-hit';
-            }
-
+            span.className = isActiveSearchPage ? 'search-hit-active' : 'search-hit';
             frag.appendChild(span);
-            added++;
           }
-
           textLayer.innerHTML = '';
           textLayer.appendChild(frag);
         };
 
         idleTimer = window.setTimeout(() => {
-          buildTextLayer().catch(() => {});
-        }, searchQuery.trim() ? 0 : 180);
+          buildHighlights().catch(() => {});
+        }, 0);
       } catch (err) {
         if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
           // ignore transient cancellations
@@ -213,14 +206,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       cancelled = true;
       if (idleTimer !== null) window.clearTimeout(idleTimer);
       if (renderTask) {
-        try {
-          renderTask.cancel();
-        } catch {
-          // ignore
-        }
+        try { renderTask.cancel(); } catch { /* ignore */ }
       }
     };
-  }, [pdfDoc, pageNumber, zoom, inView, isPriority, searchQuery, smartArabic, isActiveSearchPage, toolSettings.tool]);
+  }, [pdfDoc, useNativeImg, pageNumber, zoom, inView, isPriority, searchQuery, smartArabic, isActiveSearchPage]);
 
   const filterClass =
     pdfFilter === 'night'
@@ -236,7 +225,18 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       style={{ width: size.width, height: size.height }}
       data-page-number={pageNumber}
     >
-      <canvas ref={canvasRef} />
+      {useNativeImg ? (
+        nativeImgUrl && (
+          <img
+            src={nativeImgUrl}
+            alt={`صفحة ${pageNumber}`}
+            draggable={false}
+            style={{ width: '100%', height: '100%', display: 'block', objectFit: 'fill' }}
+          />
+        )
+      ) : (
+        <canvas ref={canvasRef} />
+      )}
       <div ref={textLayerRef} className="pdf-text-layer" aria-hidden="true" />
       <AnnotationLayer
         pageNumber={pageNumber}

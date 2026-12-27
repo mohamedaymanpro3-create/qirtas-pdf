@@ -225,6 +225,27 @@ export async function loadPdfDocument(bytes: Uint8Array): Promise<PDFDocProxy> {
   return loadingTask.promise;
 }
 
+export function hasNativeAndroidPdf(): boolean {
+  const bridge = (window as unknown as { QirtasAndroid?: { hasNativePdfRenderer?: () => boolean } }).QirtasAndroid;
+  return Boolean(bridge && typeof bridge.hasNativePdfRenderer === 'function' && bridge.hasNativePdfRenderer());
+}
+
+export async function loadNativeAndroidPdf(bytes: Uint8Array): Promise<number> {
+  if (!hasNativeAndroidPdf()) return 0;
+  try {
+    const res = await fetch('/__native_pdf/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/pdf' },
+      body: new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }),
+    });
+    if (!res.ok) return 0;
+    const data = (await res.json()) as { ok?: boolean; version?: number };
+    return data.ok && typeof data.version === 'number' ? data.version : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function extractPdfOutline(pdfDoc: PDFDocProxy): Promise<OutlineNode[]> {
   try {
     const rawOutline = await pdfDoc.getOutline();

@@ -84,6 +84,7 @@ import type { AdvancedTab } from './AdvancedModal';
 
 interface SidebarThumbProps {
   pdfDoc: PDFDocProxy;
+  nativePdfVersion?: number;
   pageNumber: number;
   isActive: boolean;
   isBookmarked: boolean;
@@ -103,6 +104,7 @@ interface SidebarThumbProps {
 
 const SidebarThumb: React.FC<SidebarThumbProps> = React.memo(({
   pdfDoc,
+  nativePdfVersion = 0,
   pageNumber,
   isActive,
   isBookmarked,
@@ -140,7 +142,7 @@ const SidebarThumb: React.FC<SidebarThumbProps> = React.memo(({
   }, [visible]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || nativePdfVersion > 0) return;
     let cancelled = false;
     (async () => {
       try {
@@ -164,7 +166,7 @@ const SidebarThumb: React.FC<SidebarThumbProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, pageNumber, visible]);
+  }, [pdfDoc, nativePdfVersion, pageNumber, visible]);
 
   return (
     <div
@@ -178,7 +180,18 @@ const SidebarThumb: React.FC<SidebarThumbProps> = React.memo(({
       onClick={onSelect}
     >
       <div className="thumb-canvas-wrap">
-        <canvas ref={canvasRef} />
+        {nativePdfVersion > 0 ? (
+          visible && (
+            <img
+              src={`/__native_pdf/page?num=${pageNumber}&scale=0.45&v=${nativePdfVersion}`}
+              alt={`مصغرة ${pageNumber}`}
+              style={{ width: '100%', height: 'auto', display: 'block' }}
+              draggable={false}
+            />
+          )
+        ) : (
+          <canvas ref={canvasRef} />
+        )}
       </div>
       <div className="thumb-footer">
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -210,6 +223,7 @@ const SidebarThumb: React.FC<SidebarThumbProps> = React.memo(({
 interface PdfReaderProps {
   meta: StoredDocumentMeta;
   pdfDoc: PDFDocProxy;
+  nativePdfVersion?: number;
   outline: OutlineNode[];
   pagesText: PageTextData[];
   bookmarks: BookmarkItem[];
@@ -270,6 +284,7 @@ const ARABIC_FONTS: ArabicFontFamily[] = [
 export const PdfReader: React.FC<PdfReaderProps> = ({
   meta,
   pdfDoc,
+  nativePdfVersion = 0,
   outline,
   pagesText,
   bookmarks,
@@ -1016,6 +1031,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     <SidebarThumb
                       key={`${pNum}-${pdfDoc.numPages}`}
                       pdfDoc={pdfDoc}
+                      nativePdfVersion={nativePdfVersion}
                       pageNumber={pNum}
                       isActive={pNum === currentPage}
                       isBookmarked={bookmarkedPages.has(pNum)}
@@ -1204,6 +1220,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           {prefs.viewMode === 'single' ? (
             <PdfPageCanvas
               pdfDoc={pdfDoc}
+              nativePdfVersion={nativePdfVersion}
               pageNumber={currentPage}
               zoom={zoom}
               pdfFilter={prefs.pdfFilter}
@@ -1226,6 +1243,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               <PdfPageCanvas
                 key={pNum}
                 pdfDoc={pdfDoc}
+                nativePdfVersion={nativePdfVersion}
                 pageNumber={pNum}
                 zoom={zoom}
                 pdfFilter={prefs.pdfFilter}

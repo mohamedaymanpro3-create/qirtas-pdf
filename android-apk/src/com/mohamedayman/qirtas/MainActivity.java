@@ -5,12 +5,17 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -49,13 +54,14 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         webView = new WebView(this);
-        webView.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         setContentView(webView);
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setUseWideViewPort(true);
@@ -64,6 +70,7 @@ public class MainActivity extends Activity {
         s.setDisplayZoomControls(false);
         s.setMediaPlaybackRequiresUserGesture(false);
 
+        webView.clearCache(true);
         webView.addJavascriptInterface(new DownloadBridge(), "QirtasAndroid");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -83,7 +90,6 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                // اعتراض تنزيل blob: URLs لتحفظ مباشرة في مجلد Downloads على أندرويد
                 String js = "(function(){"
                     + "if(window.__qirtasDlHooked) return; window.__qirtasDlHooked = true;"
                     + "var origClick = HTMLAnchorElement.prototype.click;"
@@ -132,14 +138,13 @@ public class MainActivity extends Activity {
                 int comma = url.indexOf(',');
                 if (comma > 0) {
                     String b64 = url.substring(comma + 1);
-                    String filename = "qirtas-export.png";
-                    new DownloadBridge().saveBase64File(b64, filename, mimetype != null ? mimetype : "application/octet-stream");
+                    new DownloadBridge().saveBase64File(b64, "qirtas-export.png", mimetype != null ? mimetype : "application/octet-stream");
                 }
             }
         });
 
         try {
-            server = new LocalAssetServer(getAssets(), "www");
+            server = new LocalAssetServer(getAssets(), "www", getCacheDir());
             int port = server.start();
             webView.loadUrl("http://127.0.0.1:" + port + "/index.html");
         } catch (IOException e) {
@@ -189,6 +194,11 @@ public class MainActivity extends Activity {
 
     public class DownloadBridge {
         @JavascriptInterface
+        public boolean hasNativePdfRenderer() {
+            return true;
+        }
+
+        @JavascriptInterface
         public void saveBase64File(String base64Data, String filename, String mimeType) {
             runOnUiThread(() -> {
                 try {
@@ -226,9 +236,16 @@ public class MainActivity extends Activity {
     private static class LocalAssetServer {
         private final AssetManager assets;
         private final String baseDir;
+        private final File cacheDir;
         private ServerSocket serverSocket;
         private final ExecutorService pool = Executors.newCachedThreadPool();
         private volatile boolean running = false;
+
+        // محرك Android PdfRenderer الأصلي (نفس دقة Google Drive بدون أي تشويه عربي!)
+        private final Object pdfLock = new Object();
+        private PdfRenderer pdfRenderer;
+        private ParcelFileDescriptor pdfFd;
+        private int activePdfVersion = 0;
 
         private static final Map<String, String> MIME = new HashMap<>();
         static {
@@ -252,9 +269,10 @@ public class MainActivity extends Activity {
             MIME.put("txt", "text/plain; charset=utf-8");
         }
 
-        LocalAssetServer(AssetManager assets, String baseDir) {
+        LocalAssetServer(AssetManager assets, String baseDir, File cacheDir) {
             this.assets = assets;
             this.baseDir = baseDir;
+            this.cacheDir = cacheDir;
         }
 
         int start() throws IOException {
@@ -273,17 +291,141 @@ public class MainActivity extends Activity {
             return serverSocket.getLocalPort();
         }
 
+        private Map<String, String> parseQuery(String query) {
+            Map<String, String> map = new HashMap<>();
+            if (query == null || query.isEmpty()) return map;
+            for (String pair : query.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0) {
+                    try {
+                        map.put(
+                            URLDecoder.decode(pair.substring(0, eq), "UTF-8"),
+                            URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+                        );
+                    } catch (Exception ignored) {}
+                }
+            }
+            return map;
+        }
+
+        private byte[] readExactBody(InputStream is, int contentLength) throws IOException {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(1024, contentLength));
+            byte[] buf = new byte[16384];
+            int remaining = contentLength;
+            while (remaining > 0) {
+                int r = is.read(buf, 0, Math.min(buf.length, remaining));
+                if (r == -1) break;
+                bos.write(buf, 0, r);
+                remaining -= r;
+            }
+            return bos.toByteArray();
+        }
+
         private void handle(Socket socket) {
             try (Socket s = socket;
-                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+                 InputStream rawIn = new BufferedInputStream(s.getInputStream());
                  OutputStream out = s.getOutputStream()) {
-                String requestLine = in.readLine();
-                if (requestLine == null) return;
-                String[] parts = requestLine.split(" ");
-                String rawPath = parts.length >= 2 ? parts[1] : "/";
-                int q = rawPath.indexOf('?');
-                if (q >= 0) rawPath = rawPath.substring(0, q);
+
+                // قراءة سطر الطلب والترويسات
+                ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+                int prev = -1, curr;
+                int state = 0;
+                while ((curr = rawIn.read()) != -1) {
+                    headerBuf.write(curr);
+                    if (state == 0 && curr == '\r') state = 1;
+                    else if (state == 1 && curr == '\n') state = 2;
+                    else if (state == 2 && curr == '\r') state = 3;
+                    else if (state == 3 && curr == '\n') break;
+                    else state = (curr == '\r') ? 1 : 0;
+                    if (headerBuf.size() > 32768) return;
+                }
+                String headerText = headerBuf.toString("UTF-8");
+                if (headerText.isEmpty()) return;
+
+                String[] headerLines = headerText.split("\r\n");
+                String[] parts = headerLines[0].split(" ");
+                String method = parts.length >= 1 ? parts[0] : "GET";
+                String fullUrl = parts.length >= 2 ? parts[1] : "/";
+
+                int contentLength = 0;
+                for (int i = 1; i < headerLines.length; i++) {
+                    String hl = headerLines[i].toLowerCase();
+                    if (hl.startsWith("content-length:")) {
+                        try {
+                            contentLength = Integer.parseInt(hl.substring(15).trim());
+                        } catch (Exception ignored) {}
+                    }
+                }
+
+                String rawPath = fullUrl;
+                String query = "";
+                int q = fullUrl.indexOf('?');
+                if (q >= 0) {
+                    rawPath = fullUrl.substring(0, q);
+                    query = fullUrl.substring(q + 1);
+                }
                 rawPath = URLDecoder.decode(rawPath, "UTF-8");
+
+                // 1) تحميل ملف PDF داخل محرك Android PdfRenderer الأصلي
+                if (rawPath.equals("/__native_pdf/load") && method.equalsIgnoreCase("POST")) {
+                    byte[] pdfBytes = readExactBody(rawIn, contentLength);
+                    int pageCount = 0;
+                    int version;
+                    synchronized (pdfLock) {
+                        closePdfLocked();
+                        File f = new File(cacheDir, "qirtas_active.pdf");
+                        try (FileOutputStream fos = new FileOutputStream(f)) {
+                            fos.write(pdfBytes);
+                        }
+                        pdfFd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+                        pdfRenderer = new PdfRenderer(pdfFd);
+                        pageCount = pdfRenderer.getPageCount();
+                        activePdfVersion++;
+                        version = activePdfVersion;
+                    }
+                    byte[] json = ("{\"ok\":true,\"pageCount\":" + pageCount + ",\"version\":" + version + "}").getBytes("UTF-8");
+                    sendBytes(out, "application/json; charset=utf-8", json);
+                    return;
+                }
+
+                // 2) رسم الصفحة كصورة صافية 100% بسرعة عالية عبر Android PdfRenderer الأصلي
+                if (rawPath.equals("/__native_pdf/page")) {
+                    Map<String, String> params = parseQuery(query);
+                    int pageNum = 1;
+                    float scale = 1.6f;
+                    try { pageNum = Integer.parseInt(params.get("num")); } catch (Exception ignored) {}
+                    try { scale = Float.parseFloat(params.get("scale")); } catch (Exception ignored) {}
+                    scale = Math.max(0.4f, Math.min(3.2f, scale));
+
+                    byte[] imgBytes = null;
+                    synchronized (pdfLock) {
+                        if (pdfRenderer != null && pageNum >= 1 && pageNum <= pdfRenderer.getPageCount()) {
+                            PdfRenderer.Page page = null;
+                            Bitmap bitmap = null;
+                            try {
+                                page = pdfRenderer.openPage(pageNum - 1);
+                                int bw = Math.max(100, Math.min(2600, Math.round(page.getWidth() * scale)));
+                                int bh = Math.max(100, Math.min(3400, Math.round(page.getHeight() * scale)));
+                                bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                                bitmap.eraseColor(Color.WHITE);
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, bos);
+                                imgBytes = bos.toByteArray();
+                            } finally {
+                                if (bitmap != null) bitmap.recycle();
+                                if (page != null) page.close();
+                            }
+                        }
+                    }
+                    if (imgBytes == null) {
+                        send404(out);
+                        return;
+                    }
+                    sendBytes(out, "image/jpeg", imgBytes);
+                    return;
+                }
+
                 if (rawPath.equals("/")) rawPath = "/index.html";
                 if (rawPath.contains("..")) return;
 
@@ -310,16 +452,26 @@ public class MainActivity extends Activity {
                 int dot = rawPath.lastIndexOf('.');
                 if (dot >= 0) ext = rawPath.substring(dot + 1).toLowerCase();
                 String mime = MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream";
-
-                String headers = "HTTP/1.1 200 OK\r\n"
-                    + "Content-Type: " + mime + "\r\n"
-                    + "Content-Length: " + body.length + "\r\n"
-                    + "Cache-Control: no-cache\r\n"
-                    + "Connection: close\r\n\r\n";
-                out.write(headers.getBytes("UTF-8"));
-                out.write(body);
-                out.flush();
+                sendBytes(out, mime, body);
             } catch (Exception ignored) {}
+        }
+
+        private void closePdfLocked() {
+            try { if (pdfRenderer != null) pdfRenderer.close(); } catch (Exception ignored) {}
+            try { if (pdfFd != null) pdfFd.close(); } catch (Exception ignored) {}
+            pdfRenderer = null;
+            pdfFd = null;
+        }
+
+        private void sendBytes(OutputStream out, String mime, byte[] body) throws IOException {
+            String headers = "HTTP/1.1 200 OK\r\n"
+                + "Content-Type: " + mime + "\r\n"
+                + "Content-Length: " + body.length + "\r\n"
+                + "Cache-Control: no-store, no-cache\r\n"
+                + "Connection: close\r\n\r\n";
+            out.write(headers.getBytes("UTF-8"));
+            out.write(body);
+            out.flush();
         }
 
         private void send404(OutputStream out) throws IOException {
@@ -340,6 +492,9 @@ public class MainActivity extends Activity {
 
         void stop() {
             running = false;
+            synchronized (pdfLock) {
+                closePdfLocked();
+            }
             try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
             pool.shutdownNow();
         }

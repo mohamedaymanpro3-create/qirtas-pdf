@@ -47,6 +47,7 @@ import {
   type PDFDocProxy,
   extractAllPagesText,
   extractPdfOutline,
+  loadNativeAndroidPdf,
   loadPdfDocument,
   triggerDownload,
 } from './utils/pdfEngine';
@@ -103,6 +104,7 @@ export function App() {
   const [activeMeta, setActiveMeta] = useState<StoredDocumentMeta | null>(null);
   const [activeBytes, setActiveBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocProxy | null>(null);
+  const [nativePdfVersion, setNativePdfVersion] = useState<number>(0);
   const [outline, setOutline] = useState<OutlineNode[]>([]);
   const [pagesText, setPagesText] = useState<PageTextData[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
@@ -306,6 +308,8 @@ export function App() {
         setActiveMeta(updatedMeta);
         setActiveBytes(new Uint8Array(bytes));
         setPdfDoc(doc);
+        const nativeVer = await loadNativeAndroidPdf(bytes);
+        setNativePdfVersion(nativeVer);
         setSelectedAnnId(null);
         setAnnHistory({ past: [], future: [] });
         if (resetUndo) setUndoBytes(null);
@@ -440,6 +444,8 @@ export function App() {
         setPdfDoc(doc);
         setActiveBytes(new Uint8Array(nextBytes));
         setActiveMeta(nextMeta);
+        const nativeVer = await loadNativeAndroidPdf(nextBytes);
+        setNativePdfVersion(nativeVer);
         extractAllPagesText(doc)
           .then((textData) => {
             if (pdfDocRef.current === doc) setPagesText(textData);
@@ -630,6 +636,7 @@ export function App() {
         <PdfReader
           meta={activeMeta}
           pdfDoc={pdfDoc}
+          nativePdfVersion={nativePdfVersion}
           outline={outline}
           pagesText={pagesText}
           bookmarks={bookmarks}
