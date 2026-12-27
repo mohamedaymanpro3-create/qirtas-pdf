@@ -1,0 +1,67 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web app (Vite + TypeScript)
+        run: npm run build
+
+      - name: Install Electron & electron-builder
+        run: npm install --no-save electron electron-builder
+
+      - name: Build Windows EXE (Installer + Portable)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --win nsis portable --x64 --publish never
+
+      - name: List generated EXE files
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path release -Filter "*.exe" | Format-Table Name, Length
+
+      - name: Upload EXE Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qirtas-PDF-Windows-EXE
+          path: release/*.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with EXE downloads
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.0-windows
+          name: قِرْطَاس PDF — نسخة ويندوز (EXE)
+          body: |
+            تطبيق **قِرْطَاس PDF** العربي للكمبيوتر (Windows 10 / 11) — يعمل محليًا 100% بدون إنترنت.
+
+            **إعداد: أ/ محمد أيمن**
+
+            - **نسخة التثبيت (`Setup.exe`):** تثبّت التطبيق بأيقونة على سطح المكتب وقائمة Start.
+            - **النسخة المحمولة (`Portable.exe`):** تعمل مباشرة بدون تثبيت.
+          files: release/*.exe
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

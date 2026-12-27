@@ -1,0 +1,18 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+release/
+*.tsbuildinfo
+
+# Local packaging & keystores (never commit secrets)
+android-apk/build/
+android-apk/*.jks
+android-apk/*.keystore
+pc-package/
+test-samples/
+
+# Env & IDE
+.env*
+.vscode/
+.DS_Store
+Thumbs.db

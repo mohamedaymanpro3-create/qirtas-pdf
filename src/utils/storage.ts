@@ -1,0 +1,175 @@
+import { get, set, del } from 'idb-keyval';
+import type { AppPreferences, BookmarkItem, StoredDocumentMeta } from '../types';
+
+const DOCS_INDEX_KEY = 'qirtas:docs_index';
+const DOC_BYTES_PREFIX = 'qirtas:doc_bytes:';
+const BOOKMARKS_PREFIX = 'qirtas:bookmarks:';
+const PREFS_KEY = 'qirtas:prefs';
+const LAST_DOC_KEY = 'qirtas:last_doc';
+
+export const DEFAULT_PREFS: AppPreferences = {
+  theme: 'light',
+  pdfFilter: 'normal',
+  viewMode: 'continuous',
+  normalizeArabicSearch: true,
+};
+
+export async function loadPreferences(): Promise<AppPreferences> {
+  try {
+    const saved = await get<Partial<AppPreferences>>(PREFS_KEY);
+    return { ...DEFAULT_PREFS, ...(saved || {}) };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+export async function savePreferences(prefs: AppPreferences): Promise<void> {
+  try {
+    await set(PREFS_KEY, prefs);
+  } catch {
+    // ignore storage errors gracefully
+  }
+}
+
+export async function listDocuments(): Promise<StoredDocumentMeta[]> {
+  try {
+    const list = await get<StoredDocumentMeta[]>(DOCS_INDEX_KEY);
+    if (!Array.isArray(list)) return [];
+    return [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveDocumentToStorage(
+  meta: StoredDocumentMeta,
+  bytes: Uint8Array,
+): Promise<void> {
+  const copy = new Uint8Array(bytes);
+  await set(`${DOC_BYTES_PREFIX}${meta.id}`, copy);
+
+  const list = await listDocuments();
+  const idx = list.findIndex((item) => item.id === meta.id);
+  if (idx >= 0) {
+    list[idx] = meta;
+  } else {
+    list.unshift(meta);
+  }
+  await set(DOCS_INDEX_KEY, list);
+}
+
+export async function updateDocumentMeta(
+  id: string,
+  patch: Partial<StoredDocumentMeta>,
+): Promise<StoredDocumentMeta | null> {
+  const list = await listDocuments();
+  const idx = list.findIndex((item) => item.id === id);
+  if (idx < 0) return null;
+  const updated: StoredDocumentMeta = {
+    ...list[idx],
+    ...patch,
+    updatedAt: Date.now(),
+  };
+  list[idx] = updated;
+  await set(DOCS_INDEX_KEY, list);
+  return updated;
+}
+
+export async function loadDocumentBytes(id: string): Promise<Uint8Array | null> {
+  try {
+    const data = await get<Uint8Array | ArrayBuffer>(`${DOC_BYTES_PREFIX}${id}`);
+    if (!data) return null;
+    if (data instanceof Uint8Array) return new Uint8Array(data);
+    return new Uint8Array(data);
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteDocumentFromStorage(id: string): Promise<void> {
+  await del(`${DOC_BYTES_PREFIX}${id}`);
+  await del(`${BOOKMARKS_PREFIX}${id}`);
+  const list = await listDocuments();
+  await set(
+    DOCS_INDEX_KEY,
+    list.filter((item) => item.id !== id),
+  );
+  const lastId = await getLastOpenDocId();
+  if (lastId === id) {
+    await del(LAST_DOC_KEY);
+  }
+}
+
+export async function getLastOpenDocId(): Promise<string | null> {
+  try {
+    return (await get<string>(LAST_DOC_KEY)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setLastOpenDocId(id: string | null): Promise<void> {
+  if (id) {
+    await set(LAST_DOC_KEY, id);
+  } else {
+    await del(LAST_DOC_KEY);
+  }
+}
+
+export async function loadBookmarks(docId: string): Promise<BookmarkItem[]> {
+  try {
+    const items = await get<BookmarkItem[]>(`${BOOKMARKS_PREFIX}${docId}`);
+    if (!Array.isArray(items)) return [];
+    return [...items].sort((a, b) => a.pageNumber - b.pageNumber);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveBookmarks(docId: string, items: BookmarkItem[]): Promise<void> {
+  await set(`${BOOKMARKS_PREFIX}${docId}`, items);
+}
+
+const ANNOTATIONS_PREFIX = 'qirtas:annotations:';
+const SIGNATURES_KEY = 'qirtas:signatures';
+const WHITEBOARD_PREFIX = 'qirtas:whiteboard:';
+
+export async function loadAnnotations<T>(docId: string): Promise<T[]> {
+  try {
+    const items = await get<T[]>(`${ANNOTATIONS_PREFIX}${docId}`);
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAnnotations<T>(docId: string, items: T[]): Promise<void> {
+  await set(`${ANNOTATIONS_PREFIX}${docId}`, items);
+}
+
+export async function loadSignatures<T>(): Promise<T[]> {
+  try {
+    const items = await get<T[]>(SIGNATURES_KEY);
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveSignatures<T>(items: T[]): Promise<void> {
+  await set(SIGNATURES_KEY, items);
+}
+
+export async function loadWhiteboard<T>(docId: string): Promise<T[]> {
+  try {
+    const items = await get<T[]>(`${WHITEBOARD_PREFIX}${docId}`);
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveWhiteboard<T>(docId: string, items: T[]): Promise<void> {
+  await set(`${WHITEBOARD_PREFIX}${docId}`, items);
+}
+
