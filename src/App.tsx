@@ -323,11 +323,14 @@ export function App() {
         setLastOpenDocId(updatedMeta.id);
 
         setPagesText([]);
-        extractAllPagesText(doc)
-          .then((textData) => {
-            if (pdfDocRef.current === doc) setPagesText(textData);
-          })
-          .catch(() => {});
+        window.setTimeout(() => {
+          if (pdfDocRef.current !== doc) return;
+          extractAllPagesText(doc)
+            .then((textData) => {
+              if (pdfDocRef.current === doc) setPagesText(textData);
+            })
+            .catch(() => {});
+        }, 700);
       } catch {
         pushToast('تعذّر فتح ملف PDF. تأكد أنه ملف صالح وغير تالف.', 'error');
       } finally {

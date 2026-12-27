@@ -101,7 +101,7 @@ interface SidebarThumbProps {
   onDrop: () => void;
 }
 
-const SidebarThumb: React.FC<SidebarThumbProps> = ({
+const SidebarThumb: React.FC<SidebarThumbProps> = React.memo(({
   pdfDoc,
   pageNumber,
   isActive,
@@ -119,22 +119,43 @@ const SidebarThumb: React.FC<SidebarThumbProps> = ({
   onDragLeave,
   onDrop,
 }) => {
+  const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [visible, setVisible] = useState(pageNumber <= 4);
 
   useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || visible) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '180px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
     let cancelled = false;
     (async () => {
       try {
         const page = await pdfDoc.getPage(pageNumber);
         const vp1 = page.getViewport({ scale: 1 });
-        const scale = Math.min(0.36, 175 / vp1.width);
+        const scale = Math.min(0.32, 160 / vp1.width);
         const viewport = page.getViewport({ scale });
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { alpha: false });
         if (!ctx) return;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport, canvas }).promise;
       } catch {
         // ignore
@@ -143,10 +164,11 @@ const SidebarThumb: React.FC<SidebarThumbProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, pageNumber]);
+  }, [pdfDoc, pageNumber, visible]);
 
   return (
     <div
+      ref={wrapRef}
       className={`thumb-item ${isActive ? 'active' : ''} ${isDragTarget ? 'drag-target' : ''}`}
       draggable
       onDragStart={onDragStart}
@@ -183,7 +205,7 @@ const SidebarThumb: React.FC<SidebarThumbProps> = ({
       </div>
     </div>
   );
-};
+});
 
 interface PdfReaderProps {
   meta: StoredDocumentMeta;
@@ -496,12 +518,22 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const bookmarkedPages = useMemo(() => new Set(bookmarks.map((b) => b.pageNumber)), [bookmarks]);
   const pagesArray = useMemo(() => Array.from({ length: totalPages }, (_, i) => i + 1), [totalPages]);
 
+  const annotationsByPage = useMemo(() => {
+    const map = new Map<number, PageAnnotation[]>();
+    for (const ann of annotations) {
+      const list = map.get(ann.pageNumber);
+      if (list) list.push(ann);
+      else map.set(ann.pageNumber, [ann]);
+    }
+    return map;
+  }, [annotations]);
+
   const currentPageAnnotations = useMemo(
     () =>
-      annotations
-        .filter((a) => a.pageNumber === currentPage)
-        .sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0)),
-    [annotations, currentPage],
+      [...(annotationsByPage.get(currentPage) || [])].sort(
+        (a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0),
+      ),
+    [annotationsByPage, currentPage],
   );
 
   const handleThumbDrop = async (targetIdx: number) => {
@@ -1179,7 +1211,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               smartArabic={prefs.normalizeArabicSearch}
               isActiveSearchPage={currentPage === activeSearchPage}
               isPriority
-              annotations={annotations.filter((a) => a.pageNumber === currentPage)}
+              annotations={annotationsByPage.get(currentPage) || []}
               toolSettings={toolSettings}
               selectedAnnotationId={selectedAnnotationId}
               onSelectAnnotation={onSelectAnnotation}
@@ -1201,7 +1233,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 smartArabic={prefs.normalizeArabicSearch}
                 isActiveSearchPage={pNum === activeSearchPage}
                 isPriority={Math.abs(pNum - currentPage) <= 1}
-                annotations={annotations.filter((a) => a.pageNumber === pNum)}
+                annotations={annotationsByPage.get(pNum) || []}
                 toolSettings={toolSettings}
                 selectedAnnotationId={selectedAnnotationId}
                 onSelectAnnotation={onSelectAnnotation}

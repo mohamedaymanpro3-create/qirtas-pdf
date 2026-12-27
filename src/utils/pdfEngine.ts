@@ -216,6 +216,11 @@ export async function loadPdfDocument(bytes: Uint8Array): Promise<PDFDocProxy> {
     cMapUrl: '/pdfjs/cmaps/',
     cMapPacked: true,
     standardFontDataUrl: '/pdfjs/standard_fonts/',
+    wasmUrl: '/pdfjs/wasm/',
+    // منع إعادة تشكيل الخطوط العربية المدمجة عبر @font-face في متصفحات Android WebView
+    // لضمان رسم كل حرف عربي بمساره الهندسي الدقيق كما في الملف الأصلي تمامًا
+    disableFontFace: true,
+    useSystemFonts: false,
   });
   return loadingTask.promise;
 }
