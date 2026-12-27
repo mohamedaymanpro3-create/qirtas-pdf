@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qirtas-pdf-v2.1.0';
+const CACHE_NAME = 'qirtas-pdf-v2.2.0';
 const CORE_ASSETS = [
   '/',
   '/index.html',

@@ -936,6 +936,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             }}
           />
           <span className="page-total">من {totalPages}</span>
+          {nativePdfVersion > 0 && (
+            <span className="badge badge-done" style={{ marginRight: 6, fontSize: 10 }}>
+              صورة أصلية
+            </span>
+          )}
           <button className="icon-btn" style={{ width: 30, height: 30 }} disabled={currentPage >= totalPages} onClick={() => goToPage(currentPage + 1)} title="التالية" aria-label="التالية">
             <ChevronLeft size={17} />
           </button>

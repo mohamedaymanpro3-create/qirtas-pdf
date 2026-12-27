@@ -51,8 +51,8 @@ jobs:
       - name: Publish GitHub Release with EXE downloads
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.0-windows
-          name: قِرْطَاس PDF v2.1.0 — عرض صوري صافي وتسريع شامل (EXE)
+          tag_name: v2.2.0-windows
+          name: قِرْطَاس PDF v2.2.0 — عرض صوري صافي وتسريع شامل (EXE)
           body: |
             تطبيق **قِرْطَاس PDF** العربي للكمبيوتر (Windows 10 / 11) — يعمل محليًا 100% بدون إنترنت.
 

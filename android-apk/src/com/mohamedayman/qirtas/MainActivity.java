@@ -321,6 +321,40 @@ public class MainActivity extends Activity {
             return bos.toByteArray();
         }
 
+        private byte[] readChunkedBody(InputStream is) throws IOException {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            while (true) {
+                ByteArrayOutputStream lineBuf = new ByteArrayOutputStream();
+                int b;
+                while ((b = is.read()) != -1) {
+                    if (b == '\r') {
+                        int next = is.read();
+                        if (next == '\n') break;
+                        lineBuf.write(b);
+                        if (next != -1) lineBuf.write(next);
+                    } else if (b == '\n') {
+                        break;
+                    } else {
+                        lineBuf.write(b);
+                    }
+                }
+                String sizeStr = lineBuf.toString("UTF-8").trim();
+                int semi = sizeStr.indexOf(';');
+                if (semi >= 0) sizeStr = sizeStr.substring(0, semi).trim();
+                if (sizeStr.isEmpty()) continue;
+                int chunkSize = Integer.parseInt(sizeStr, 16);
+                if (chunkSize == 0) {
+                    is.read();
+                    is.read();
+                    break;
+                }
+                bos.write(readExactBody(is, chunkSize));
+                int c1 = is.read();
+                if (c1 == '\r') is.read();
+            }
+            return bos.toByteArray();
+        }
+
         private void handle(Socket socket) {
             try (Socket s = socket;
                  InputStream rawIn = new BufferedInputStream(s.getInputStream());
@@ -347,13 +381,16 @@ public class MainActivity extends Activity {
                 String method = parts.length >= 1 ? parts[0] : "GET";
                 String fullUrl = parts.length >= 2 ? parts[1] : "/";
 
-                int contentLength = 0;
+                int contentLength = -1;
+                boolean isChunked = false;
                 for (int i = 1; i < headerLines.length; i++) {
                     String hl = headerLines[i].toLowerCase();
                     if (hl.startsWith("content-length:")) {
                         try {
                             contentLength = Integer.parseInt(hl.substring(15).trim());
                         } catch (Exception ignored) {}
+                    } else if (hl.startsWith("transfer-encoding:") && hl.contains("chunked")) {
+                        isChunked = true;
                     }
                 }
 
@@ -366,25 +403,43 @@ public class MainActivity extends Activity {
                 }
                 rawPath = URLDecoder.decode(rawPath, "UTF-8");
 
-                // 1) تحميل ملف PDF داخل محرك Android PdfRenderer الأصلي
+                // 1) تحميل ملف PDF داخل محرك Android PdfRenderer الأصلي (يدعم Content-Length و chunked)
                 if (rawPath.equals("/__native_pdf/load") && method.equalsIgnoreCase("POST")) {
-                    byte[] pdfBytes = readExactBody(rawIn, contentLength);
-                    int pageCount = 0;
-                    int version;
-                    synchronized (pdfLock) {
-                        closePdfLocked();
-                        File f = new File(cacheDir, "qirtas_active.pdf");
-                        try (FileOutputStream fos = new FileOutputStream(f)) {
-                            fos.write(pdfBytes);
+                    try {
+                        byte[] pdfBytes;
+                        if (isChunked) {
+                            pdfBytes = readChunkedBody(rawIn);
+                        } else if (contentLength > 0) {
+                            pdfBytes = readExactBody(rawIn, contentLength);
+                        } else {
+                            pdfBytes = readAll(rawIn);
                         }
-                        pdfFd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
-                        pdfRenderer = new PdfRenderer(pdfFd);
-                        pageCount = pdfRenderer.getPageCount();
-                        activePdfVersion++;
-                        version = activePdfVersion;
+                        if (pdfBytes.length == 0) {
+                            byte[] err = "{\"ok\":false,\"error\":\"empty body\"}".getBytes("UTF-8");
+                            sendBytes(out, "application/json; charset=utf-8", err);
+                            return;
+                        }
+                        int pageCount = 0;
+                        int version;
+                        synchronized (pdfLock) {
+                            closePdfLocked();
+                            File f = new File(cacheDir, "qirtas_active.pdf");
+                            try (FileOutputStream fos = new FileOutputStream(f)) {
+                                fos.write(pdfBytes);
+                            }
+                            pdfFd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+                            pdfRenderer = new PdfRenderer(pdfFd);
+                            pageCount = pdfRenderer.getPageCount();
+                            activePdfVersion++;
+                            version = activePdfVersion;
+                        }
+                        byte[] json = ("{\"ok\":true,\"pageCount\":" + pageCount + ",\"version\":" + version + "}").getBytes("UTF-8");
+                        sendBytes(out, "application/json; charset=utf-8", json);
+                    } catch (Exception ex) {
+                        String msg = String.valueOf(ex.getMessage()).replace("\"", "'").replace("\n", " ");
+                        byte[] err = ("{\"ok\":false,\"error\":\"" + msg + "\"}").getBytes("UTF-8");
+                        sendBytes(out, "application/json; charset=utf-8", err);
                     }
-                    byte[] json = ("{\"ok\":true,\"pageCount\":" + pageCount + ",\"version\":" + version + "}").getBytes("UTF-8");
-                    sendBytes(out, "application/json; charset=utf-8", json);
                     return;
                 }
 
