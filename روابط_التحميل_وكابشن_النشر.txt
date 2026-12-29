@@ -1,15 +1,15 @@
-📚 تطبيق قِرْطَاس PDF — الإصدار v2.6.0 (مجاني 100% وبدون إنترنت أو إعلانات)
+📚 تطبيق قِرْطَاس PDF — الإصدار v2.6.1 (مجاني 100% وبدون إنترنت أو إعلانات)
 إعداد: أ/ محمد أيمن
 
 🔗 روابط التحميل المباشرة:
-• نسخة الأندرويد (APK v2.6.0):
-https://qirtas-pdf-470999056270.europe-west3.run.app/downloads/qirtas-pdf-v2.6.0.apk
+• نسخة الأندرويد (APK v2.6.1):
+https://qirtas-pdf-470999056270.europe-west3.run.app/downloads/qirtas-pdf-v2.6.1.apk
 
-• نسخة الكمبيوتر — تثبيت رسمي (Windows Setup EXE v2.6.0):
-https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.0-windows/Qirtas-PDF-Setup-2.6.0.exe
+• نسخة الكمبيوتر — تثبيت رسمي (Windows Setup EXE v2.6.1):
+https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.1-windows/Qirtas-PDF-Setup-2.6.1.exe
 
-• نسخة الكمبيوتر — محمولة بدون تثبيت (Windows Portable EXE v2.6.0):
-https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.0-windows/Qirtas-PDF-Portable-2.6.0.exe
+• نسخة الكمبيوتر — محمولة بدون تثبيت (Windows Portable EXE v2.6.1):
+https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.1-windows/Qirtas-PDF-Portable-2.6.1.exe
 
 • نسخة الويب المباشرة (PWA):
 https://qirtas-pdf-470999056270.europe-west3.run.app
@@ -18,7 +18,7 @@ https://qirtas-pdf-470999056270.europe-west3.run.app
 https://qirtas-pdf-470999056270.europe-west3.run.app/downloads/qirtas-reels-v2.5.0.mp4
 
 ━━━━━━━━━━━━━━━━━━━━
-✨ أبرز مميزات الإصدار v2.6.0:
+✨ أبرز مميزات الإصدار v2.6.1:
 • واجهة قراءة مبسطة ونظيفة غير متداخلة: أدوات الكتابة مخفية حتى تضغط «كتابة»، وشريط التكبير والتقليب منفصل أسفل الشاشة على غرار Adobe Acrobat وChrome.
 • حساب أبعاد ثابت ومضبوط عند التكبير والتقليب مع الحفاظ على مركز الصفحة، ودقة ثابتة تمنع الوميض.
 • تبويب «المفضلة ⭐» في المكتبة الرئيسية مع نجمة في كل بطاقة وداخل القارئ، وحفظ الكتب دائمًا داخل المكتبة بآخر صفحة وتكبير.

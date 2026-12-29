@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Video, Square, Keyboard, Presentation, Clock } from 'lucide-react';
+import { X, Video, Square, Keyboard, Presentation, Clock, Download, Trash2 } from 'lucide-react';
+import {
+  deleteRecording,
+  listRecordings,
+  loadRecordingBlob,
+  saveRecording,
+  type SavedRecordingMeta,
+} from '../utils/storage';
+import { formatBytes, formatRelativeDate } from '../utils/arabicSearch';
 
 interface ProToolsModalProps {
   onClose: () => void;
@@ -26,13 +34,24 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
   const [recording, setRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordError, setRecordError] = useState('');
+  const [savedRecordings, setSavedRecordings] = useState<SavedRecordingMeta[]>([]);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const elapsedRef = useRef(0);
+
+  useEffect(() => {
+    listRecordings().then(setSavedRecordings).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!recording) return;
-    const t = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    const t = window.setInterval(() => {
+      setElapsedSec((s) => {
+        elapsedRef.current = s + 1;
+        return s + 1;
+      });
+    }, 1000);
     return () => window.clearInterval(t);
   }, [recording]);
 
@@ -50,6 +69,7 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
       });
       streamRef.current = stream;
       chunksRef.current = [];
+      elapsedRef.current = 0;
 
       const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
         ? 'video/webm;codecs=vp9'
@@ -60,12 +80,23 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
       };
-      rec.onstop = () => {
+      rec.onstop = async () => {
         const blob = new Blob(chunksRef.current, { type: 'video/webm' });
+        const name = `شرح-قرطاس-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.webm`;
+        const meta: SavedRecordingMeta = {
+          id: `rec-${Date.now()}`,
+          name,
+          sizeBytes: blob.size,
+          durationSec: elapsedRef.current,
+          createdAt: Date.now(),
+        };
+        await saveRecording(meta, blob).catch(() => {});
+        setSavedRecordings(await listRecordings().catch(() => []));
+
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `شرح-قرطاس-${Date.now()}.webm`;
+        a.download = name;
         a.click();
         URL.revokeObjectURL(url);
         stream.getTracks().forEach((tr) => tr.stop());
@@ -167,8 +198,73 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
           </div>
 
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', background: 'var(--bg-subtle)', padding: '8px 12px', borderRadius: 8, lineHeight: 1.6 }}>
-            ملاحظة: البث المباشر المتعدد المشاهد (RTMP Streaming مثل OBS الكامل) يتطلب برنامج سطح مكتب مخصصًا للشبكة، بينما يوفّر لك قِرْطَاس هنا تسجيل الشرح محليًا + وضع العرض + مؤشر الليزر + السبورة كاملة الشاشة.
+            ملاحظة: البث المباشر المتعدد المشاهد (RTMP Streaming مثل OBS الكامل) يتطلب برنامج سطح مكتب مخصصًا للشبكة، بينما يوفّر لك قِرْطَاس هنا تسجيل الشرح محليًا + حفظه داخل التطبيق وعلى جهازك + وضع العرض + الليزر.
           </div>
+
+          {savedRecordings.length > 0 && (
+            <div>
+              <h3 style={{ margin: '0 0 8px', fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Video size={16} color="var(--accent)" />
+                التسجيلات المحفوظة على جهازك ({savedRecordings.length})
+              </h3>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {savedRecordings.map((rec) => (
+                  <div
+                    key={rec.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '8px 12px',
+                      background: 'var(--bg-elevated)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 8,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {rec.name}
+                      </strong>
+                      <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        {fmtTime(rec.durationSec)} • {formatBytes(rec.sizeBytes)} • {formatRelativeDate(rec.createdAt)}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        className="btn btn-soft btn-sm"
+                        onClick={async () => {
+                          const blob = await loadRecordingBlob(rec.id);
+                          if (!blob) return;
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = rec.name;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        title="تنزيل الفيديو"
+                      >
+                        <Download size={13} /> تنزيل
+                      </button>
+                      <button
+                        className="icon-btn"
+                        style={{ width: 28, height: 28, color: 'var(--danger)' }}
+                        onClick={async () => {
+                          await deleteRecording(rec.id);
+                          setSavedRecordings(await listRecordings());
+                        }}
+                        title="حذف التسجيل"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div>
             <h3 style={{ margin: '0 0 8px', fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>

@@ -417,7 +417,22 @@ public class MainActivity extends Activity {
         }
 
         int start() throws IOException {
-            serverSocket = new ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"));
+            int[] preferredPorts = { 47381, 47382, 47383, 47384, 47385, 0 };
+            IOException lastEx = null;
+            for (int p : preferredPorts) {
+                try {
+                    ServerSocket ss = new ServerSocket();
+                    ss.setReuseAddress(true);
+                    ss.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), p), 32);
+                    serverSocket = ss;
+                    break;
+                } catch (IOException ex) {
+                    lastEx = ex;
+                }
+            }
+            if (serverSocket == null) {
+                throw lastEx != null ? lastEx : new IOException("Cannot bind local server");
+            }
             running = true;
             pool.execute(() -> {
                 while (running) {

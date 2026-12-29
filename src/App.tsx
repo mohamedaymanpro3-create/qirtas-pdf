@@ -195,6 +195,11 @@ export function App() {
   };
 
   useEffect(() => {
+    try {
+      navigator.storage?.persist?.().catch(() => {});
+    } catch {
+      // ignore
+    }
     (async () => {
       const [loadedPrefs, loadedDocs, loadedSigs, loadedQuotes] = await Promise.all([
         loadPreferences(),
@@ -270,9 +275,7 @@ export function App() {
       setAnnotations(next);
       if (activeMeta) {
         if (annSaveTimer.current) window.clearTimeout(annSaveTimer.current);
-        annSaveTimer.current = window.setTimeout(() => {
-          saveAnnotations(activeMeta.id, next).catch(() => {});
-        }, 220);
+        saveAnnotations(activeMeta.id, next).catch(() => {});
       }
     },
     [annotations, activeMeta],
@@ -710,10 +713,9 @@ export function App() {
     (patch: Partial<StoredDocumentMeta>) => {
       if (!activeMeta) return;
       setActiveMeta((prev) => (prev ? { ...prev, ...patch } : prev));
+      setDocs((prev) => prev.map((d) => (d.id === activeMeta.id ? { ...d, ...patch } : d)));
       if (pageSaveTimer.current) window.clearTimeout(pageSaveTimer.current);
-      pageSaveTimer.current = window.setTimeout(() => {
-        updateDocumentMeta(activeMeta.id, patch).catch(() => {});
-      }, 400);
+      updateDocumentMeta(activeMeta.id, patch).catch(() => {});
     },
     [activeMeta],
   );

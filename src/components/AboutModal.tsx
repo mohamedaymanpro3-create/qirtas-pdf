@@ -43,7 +43,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               <strong>إعداد: أ/ محمد أيمن</strong>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
-              الإصدار الكامل 2.6.0 (واجهة مبسطة، مفضلات، 6 وضعيات قراءة مريحة، شريط تكبير سفلي)
+              الإصدار الكامل 2.6.1 (حفظ دائم للكتب والمفضلات والجلسات والتسجيلات على الجهاز)
             </div>
           </div>
 

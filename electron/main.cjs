@@ -127,11 +127,23 @@ function startLocalServer(distDir) {
       }
     });
 
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      resolve({ server: srv, port: addr.port });
-    });
+    const ports = [47386, 47387, 47388, 47389, 47390, 0];
+    let idx = 0;
+    const tryListen = () => {
+      const p = ports[idx++];
+      srv.once('error', (err) => {
+        if (idx < ports.length && err && err.code === 'EADDRINUSE') {
+          tryListen();
+        } else {
+          reject(err);
+        }
+      });
+      srv.listen(p, '127.0.0.1', () => {
+        const addr = srv.address();
+        resolve({ server: srv, port: addr.port });
+      });
+    };
+    tryListen();
   });
 }
 

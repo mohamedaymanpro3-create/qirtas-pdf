@@ -263,3 +263,44 @@ export function saveAiApiKey(key: string): void {
     // ignore
   }
 }
+
+export interface SavedRecordingMeta {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  durationSec: number;
+  createdAt: number;
+}
+
+const RECORDINGS_INDEX_KEY = 'qirtas:recordings_index';
+const RECORDING_BLOB_PREFIX = 'qirtas:rec_blob:';
+
+export async function listRecordings(): Promise<SavedRecordingMeta[]> {
+  try {
+    const list = await get<SavedRecordingMeta[]>(RECORDINGS_INDEX_KEY);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveRecording(meta: SavedRecordingMeta, blob: Blob): Promise<void> {
+  await set(`${RECORDING_BLOB_PREFIX}${meta.id}`, blob);
+  const list = await listRecordings();
+  await set(RECORDINGS_INDEX_KEY, [meta, ...list.filter((r) => r.id !== meta.id)]);
+}
+
+export async function loadRecordingBlob(id: string): Promise<Blob | null> {
+  try {
+    return (await get<Blob>(`${RECORDING_BLOB_PREFIX}${id}`)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteRecording(id: string): Promise<void> {
+  await del(`${RECORDING_BLOB_PREFIX}${id}`);
+  const list = await listRecordings();
+  await set(RECORDINGS_INDEX_KEY, list.filter((r) => r.id !== id));
+}
+
