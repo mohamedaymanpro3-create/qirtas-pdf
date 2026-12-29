@@ -16,6 +16,8 @@ import {
   ChevronDown,
   ChevronUp,
   Plus,
+  Camera,
+  Link2,
 } from 'lucide-react';
 import type { PageTemplateType, StoredDocumentMeta, ThemeMode } from '../types';
 import { formatBytes, formatRelativeDate } from '../utils/arabicSearch';
@@ -27,11 +29,13 @@ interface LibraryHomeProps {
   onInstallPwa: () => void;
   onToggleTheme: () => void;
   onOpenFile: (file: File) => void;
+  onOpenSmartPicker: () => Promise<boolean>;
   onOpenStoredDoc: (doc: StoredDocumentMeta) => void;
   onDeleteStoredDoc: (id: string) => void;
   onRenameStoredDoc: (id: string, name: string) => void;
   onOpenMerge: () => void;
   onOpenConvert: () => void;
+  onOpenScanner: () => void;
   onOpenNewNotebook: (template: PageTemplateType) => void;
   onOpenAbout: () => void;
 }
@@ -43,11 +47,13 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
   onInstallPwa,
   onToggleTheme,
   onOpenFile,
+  onOpenSmartPicker,
   onOpenStoredDoc,
   onDeleteStoredDoc,
   onRenameStoredDoc,
   onOpenMerge,
   onOpenConvert,
+  onOpenScanner,
   onOpenNewNotebook,
   onOpenAbout,
 }) => {
@@ -68,6 +74,13 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
     const file = e.dataTransfer.files?.[0];
     if (file && (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'))) {
       onOpenFile(file);
+    }
+  };
+
+  const handlePickPdf = async () => {
+    const handled = await onOpenSmartPicker();
+    if (!handled) {
+      fileInputRef.current?.click();
     }
   };
 
@@ -95,10 +108,18 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
         <div className="home-header-actions">
           <button
             className="btn btn-primary btn-sm"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={handlePickPdf}
           >
             <FileUp size={15} />
-            فتح PDF
+            فتح / ربط PDF
+          </button>
+          <button
+            className="btn btn-soft btn-sm"
+            onClick={onOpenScanner}
+            title="الماسح الضوئي بالكاميرا والصور"
+          >
+            <Camera size={15} />
+            <span className="hide-sm">مسح ضوئي</span>
           </button>
           {canInstallPwa && (
             <button className="btn btn-soft btn-sm hide-sm" onClick={onInstallPwa}>
@@ -179,10 +200,10 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
               </p>
               <button
                 className="btn btn-primary btn-lg"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={handlePickPdf}
               >
                 <FileUp size={18} />
-                فتح ملف PDF من الجهاز
+                فتح / ربط ملف PDF من الجهاز
               </button>
             </div>
           ) : (
@@ -202,6 +223,11 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
                         <span>•</span>
                         <span>{formatRelativeDate(doc.updatedAt)}</span>
                       </div>
+                      {(doc.linkKind === 'handle' || doc.linkKind === 'android-uri') && (
+                        <div style={{ marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: 'var(--accent)', fontWeight: 700 }}>
+                          <Link2 size={11} /> مرتبط بالجهاز (بدون استنساخ)
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -265,6 +291,10 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
           {showTools && (
             <div className="tools-drawer-body">
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button className="btn btn-secondary btn-sm" onClick={onOpenScanner}>
+                  <Camera size={15} />
+                  الماسح الضوئي (كاميرا ← PDF)
+                </button>
                 <button className="btn btn-secondary btn-sm" onClick={onOpenMerge}>
                   <Layers size={15} />
                   دمج عدة ملفات PDF
@@ -304,7 +334,7 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
 
         <div className="privacy-line" style={{ alignSelf: 'center' }}>
           <ShieldCheck size={14} />
-          معالجة محلية 100% داخل جهازك — بدون رفع ملفات أو إعلانات
+          معالجة محلية 100% داخل جهازك — ربط ملفاتك دون استنساخ المساحة
         </div>
 
         <footer
@@ -321,7 +351,7 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
             color: 'var(--text-secondary)',
           }}
         >
-          <span>قِرْطَاس v2.4.0 — يعمل محليًا 100% بدون إنترنت</span>
+          <span>قِرْطَاس v2.5.0 — يعمل محليًا 100% بدون إنترنت</span>
           <span>إعداد: أ/ محمد أيمن</span>
         </footer>
       </main>
@@ -329,9 +359,9 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
       {/* زر عائم سريع على الموبايل لفتح PDF بيد واحدة */}
       <button
         className="mobile-fab"
-        onClick={() => fileInputRef.current?.click()}
-        title="فتح ملف PDF"
-        aria-label="فتح ملف PDF"
+        onClick={handlePickPdf}
+        title="فتح / ربط ملف PDF"
+        aria-label="فتح / ربط ملف PDF"
       >
         <Plus size={24} />
       </button>

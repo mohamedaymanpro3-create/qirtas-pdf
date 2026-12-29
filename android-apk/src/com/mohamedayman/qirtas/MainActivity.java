@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.AssetManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -47,6 +48,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final int LINKED_PDF_REQUEST = 1002;
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private LocalAssetServer server;
@@ -146,7 +148,7 @@ public class MainActivity extends Activity {
         });
 
         try {
-            server = new LocalAssetServer(getAssets(), "www", getCacheDir());
+            server = new LocalAssetServer(getAssets(), "www", getCacheDir(), getContentResolver());
             int port = server.start();
             handleIncomingIntent(getIntent(), false);
             webView.loadUrl("http://127.0.0.1:" + port + "/index.html");
@@ -247,6 +249,29 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == LINKED_PDF_REQUEST) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                try {
+                    final int takeFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                    getContentResolver().takePersistableUriPermission(
+                        uri,
+                        takeFlags != 0 ? takeFlags : Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    );
+                } catch (Exception ignored) {}
+                String name = queryDisplayName(uri);
+                if (name == null || name.trim().isEmpty()) name = "مستند.pdf";
+                final String finalName = name.replace("\\", "\\\\").replace("'", "\\'");
+                final String finalUri = uri.toString().replace("\\", "\\\\").replace("'", "\\'");
+                if (webView != null) {
+                    webView.post(() -> webView.evaluateJavascript(
+                        "window.__qirtasOnLinkedPdfPicked && window.__qirtasOnLinkedPdfPicked('" + finalName + "','" + finalUri + "');",
+                        null
+                    ));
+                }
+            }
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
     }
 
@@ -270,6 +295,34 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean hasNativePdfRenderer() {
             return true;
+        }
+
+        @JavascriptInterface
+        public void setOrientation(String mode) {
+            runOnUiThread(() -> {
+                if ("portrait".equals(mode)) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                } else if ("landscape".equals(mode)) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                } else {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickLinkedPdf() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("application/pdf");
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(intent, LINKED_PDF_REQUEST);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "تعذّر فتح منتقي الملفات", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
 
         @JavascriptInterface
@@ -311,6 +364,7 @@ public class MainActivity extends Activity {
         private final AssetManager assets;
         private final String baseDir;
         private final File cacheDir;
+        private final ContentResolver contentResolver;
         private ServerSocket serverSocket;
         private final ExecutorService pool = Executors.newCachedThreadPool();
         private volatile boolean running = false;
@@ -355,10 +409,11 @@ public class MainActivity extends Activity {
             MIME.put("txt", "text/plain; charset=utf-8");
         }
 
-        LocalAssetServer(AssetManager assets, String baseDir, File cacheDir) {
+        LocalAssetServer(AssetManager assets, String baseDir, File cacheDir, ContentResolver contentResolver) {
             this.assets = assets;
             this.baseDir = baseDir;
             this.cacheDir = cacheDir;
+            this.contentResolver = contentResolver;
         }
 
         int start() throws IOException {
@@ -521,6 +576,27 @@ public class MainActivity extends Activity {
                         return;
                     }
                     sendBytes(out, "application/pdf", data);
+                    return;
+                }
+
+                // 0.5) قراءة ملف PDF مرتبط من ذاكرة الجهاز مباشرة دون استنساخه داخل التطبيق
+                if (rawPath.equals("/__linked_pdf/data")) {
+                    Map<String, String> params = parseQuery(query);
+                    String uriStr = params.get("uri");
+                    if (uriStr == null || uriStr.isEmpty()) {
+                        send404(out);
+                        return;
+                    }
+                    try (InputStream is = contentResolver.openInputStream(Uri.parse(uriStr))) {
+                        if (is == null) {
+                            send404(out);
+                            return;
+                        }
+                        byte[] data = readAll(is);
+                        sendBytes(out, "application/pdf", data);
+                    } catch (Exception ex) {
+                        send404(out);
+                    }
                     return;
                 }
 

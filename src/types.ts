@@ -198,6 +198,8 @@ export interface StoredDocumentMeta {
   updatedAt: number;
   lastPage: number;
   lastZoom: number;
+  linkKind?: 'stored' | 'handle' | 'android-uri';
+  externalUri?: string;
 }
 
 export interface BookmarkItem {

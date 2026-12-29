@@ -67,6 +67,8 @@ import {
   Columns2,
   GalleryHorizontal,
   FlipHorizontal2,
+  Smartphone,
+  Camera,
 } from 'lucide-react';
 import type {
   AppPreferences,
@@ -286,6 +288,7 @@ interface PdfReaderProps {
   onOpenAdvanced: (tab: AdvancedTab) => void;
   onOpenAi: (pageNumber: number, selectedText?: string) => void;
   onOpenProTools: () => void;
+  onOpenScanner: () => void;
   onOpenAbout: () => void;
 }
 
@@ -353,6 +356,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onOpenAdvanced,
   onOpenAi,
   onOpenProTools,
+  onOpenScanner,
   onOpenAbout,
 }) => {
   const totalPages = pdfDoc.numPages;
@@ -363,6 +367,26 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [zoom, setZoom] = useState(meta.lastZoom || 1.1);
   const [pinchPreviewScale, setPinchPreviewScale] = useState(1);
   const [viewRotation, setViewRotation] = useState<0 | 90 | 180 | 270>(0);
+  const [orientationMode, setOrientationMode] = useState<'auto' | 'portrait' | 'landscape'>('auto');
+
+  const cycleOrientation = () => {
+    const next: 'auto' | 'portrait' | 'landscape' =
+      orientationMode === 'auto' ? 'portrait' : orientationMode === 'portrait' ? 'landscape' : 'auto';
+    setOrientationMode(next);
+    const bridge = (window as unknown as { QirtasAndroid?: { setOrientation?: (m: string) => void } }).QirtasAndroid;
+    if (bridge?.setOrientation) {
+      bridge.setOrientation(next);
+    } else {
+      const so = (screen as unknown as { orientation?: { lock?: (m: string) => Promise<void>; unlock?: () => void } }).orientation;
+      if (so) {
+        if (next === 'auto') {
+          try { so.unlock?.(); } catch { /* ignore */ }
+        } else {
+          so.lock?.(next).catch(() => {});
+        }
+      }
+    }
+  };
   const [sidebarOpen, setSidebarOpen] = useState(window.innerWidth > 900);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('thumbnails');
   const [showWhiteboard, setShowWhiteboard] = useState(false);
@@ -823,6 +847,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 <button className="dropdown-item" onClick={() => { setMoreMenuOpen(false); onOpenProTools(); }}>
                   <Presentation size={15} /> العرض التقديمي والتسجيل (OBS)
                 </button>
+                <button className="dropdown-item" onClick={() => { setMoreMenuOpen(false); onOpenScanner(); }}>
+                  <Camera size={15} color="var(--accent)" /> الماسح الضوئي بالكاميرا (Scan)
+                </button>
                 <div className="dropdown-sep" />
                 <button className="dropdown-item" onClick={() => { setMoreMenuOpen(false); onOpenOrganize(); }}>
                   <LayoutGrid size={15} /> تنظيم الصفحات
@@ -1185,6 +1212,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             aria-label="تدوير الشاشة"
           >
             <FlipHorizontal2 size={15} />
+          </button>
+
+          <button
+            className={`icon-btn ${orientationMode !== 'auto' ? 'active' : ''}`}
+            style={{ width: 'auto', minWidth: 30, height: 30, padding: '0 6px', fontSize: 11, gap: 4 }}
+            onClick={cycleOrientation}
+            title="قفل اتجاه الهاتف: تلقائي / رأسي (طولي) / أفقي (عرضي)"
+            aria-label="اتجاه الشاشة"
+          >
+            <Smartphone size={14} />
+            <span className="hide-sm">
+              {orientationMode === 'portrait' ? 'رأسي' : orientationMode === 'landscape' ? 'أفقي' : 'تلقائي'}
+            </span>
           </button>
 
           <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>

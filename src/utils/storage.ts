@@ -3,6 +3,7 @@ import type { AppPreferences, BookmarkItem, StoredDocumentMeta } from '../types'
 
 const DOCS_INDEX_KEY = 'qirtas:docs_index';
 const DOC_BYTES_PREFIX = 'qirtas:doc_bytes:';
+const FILE_HANDLES_PREFIX = 'qirtas:handle:';
 const BOOKMARKS_PREFIX = 'qirtas:bookmarks:';
 const PREFS_KEY = 'qirtas:prefs';
 const LAST_DOC_KEY = 'qirtas:last_doc';
@@ -58,6 +59,34 @@ export async function saveDocumentToStorage(
   await set(DOCS_INDEX_KEY, list);
 }
 
+/**
+ * ربط ملف PDF من الجهاز دون استنساخ بياناته أو تكبير مساحة التخزين
+ */
+export async function saveLinkedDocumentMeta(
+  meta: StoredDocumentMeta,
+  handle?: FileSystemFileHandle,
+): Promise<void> {
+  if (handle) {
+    await set(`${FILE_HANDLES_PREFIX}${meta.id}`, handle);
+  }
+  const list = await listDocuments();
+  const idx = list.findIndex((item) => item.id === meta.id);
+  if (idx >= 0) {
+    list[idx] = meta;
+  } else {
+    list.unshift(meta);
+  }
+  await set(DOCS_INDEX_KEY, list);
+}
+
+export async function loadFileHandle(id: string): Promise<FileSystemFileHandle | null> {
+  try {
+    return (await get<FileSystemFileHandle>(`${FILE_HANDLES_PREFIX}${id}`)) || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function updateDocumentMeta(
   id: string,
   patch: Partial<StoredDocumentMeta>,
@@ -88,6 +117,7 @@ export async function loadDocumentBytes(id: string): Promise<Uint8Array | null> 
 
 export async function deleteDocumentFromStorage(id: string): Promise<void> {
   await del(`${DOC_BYTES_PREFIX}${id}`);
+  await del(`${FILE_HANDLES_PREFIX}${id}`);
   await del(`${BOOKMARKS_PREFIX}${id}`);
   const list = await listDocuments();
   await set(

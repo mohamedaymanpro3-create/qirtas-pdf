@@ -30,6 +30,7 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
   '.apk': 'application/vnd.android.package-archive',
   '.zip': 'application/zip',
+  '.mp4': 'video/mp4',
 };
 
 const server = http.createServer((req, res) => {

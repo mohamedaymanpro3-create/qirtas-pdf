@@ -43,7 +43,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               <strong>إعداد: أ/ محمد أيمن</strong>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
-              الإصدار الكامل 2.4.0 (المراحل 1–6 + تحديثات القراءة والسبورة والذكاء الاصطناعي)
+              الإصدار الكامل 2.5.0 (ماسح ضوئي، ذكاء اصطناعي تلقائي، ربط ملفات بدون استنساخ)
             </div>
           </div>
 

@@ -34,6 +34,7 @@ import {
   loadAnnotations,
   loadBookmarks,
   loadDocumentBytes,
+  loadFileHandle,
   loadPreferences,
   loadQuotes,
   loadSignatures,
@@ -42,6 +43,7 @@ import {
   saveAnnotations,
   saveBookmarks,
   saveDocumentToStorage,
+  saveLinkedDocumentMeta,
   savePreferences,
   saveQuotes,
   saveSignatures,
@@ -88,6 +90,7 @@ import { ConvertModal } from './components/ConvertModal';
 import { AdvancedModal, type AdvancedTab } from './components/AdvancedModal';
 import { AiAssistantModal } from './components/AiAssistantModal';
 import { ProToolsModal } from './components/ProToolsModal';
+import { ScannerModal } from './components/ScannerModal';
 import { ToastStack } from './components/Toast';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -148,6 +151,7 @@ export function App() {
   const [advancedTab, setAdvancedTab] = useState<AdvancedTab | null>(null);
   const [aiModal, setAiModal] = useState<{ pageNumber: number; selectedText?: string } | null>(null);
   const [showProTools, setShowProTools] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
   const [insertModal, setInsertModal] = useState<{
     mode: 'insert' | 'new-notebook';
     template: PageTemplateType;
@@ -237,7 +241,7 @@ export function App() {
       if (lastId) {
         const lastMeta = loadedDocs.find((d) => d.id === lastId);
         if (lastMeta) {
-          const bytes = await loadDocumentBytes(lastMeta.id);
+          const bytes = await resolveDocBytes(lastMeta, false);
           if (bytes) {
             await openDocumentInternal(lastMeta, bytes, false);
           }
@@ -444,16 +448,140 @@ export function App() {
     [persistNewDocument, pushToast],
   );
 
+  const resolveDocBytes = useCallback(
+    async (meta: StoredDocumentMeta, interactive = true): Promise<Uint8Array | null> => {
+      if (meta.linkKind === 'handle') {
+        const handle = await loadFileHandle(meta.id);
+        if (!handle) return null;
+        try {
+          const hAny = handle as unknown as {
+            queryPermission?: (opts: { mode: string }) => Promise<string>;
+            requestPermission?: (opts: { mode: string }) => Promise<string>;
+          };
+          if (hAny.queryPermission) {
+            const perm = await hAny.queryPermission({ mode: 'read' });
+            if (perm !== 'granted') {
+              if (!interactive || !hAny.requestPermission) return null;
+              const req = await hAny.requestPermission({ mode: 'read' });
+              if (req !== 'granted') return null;
+            }
+          }
+          const file = await handle.getFile();
+          return new Uint8Array(await file.arrayBuffer());
+        } catch {
+          return null;
+        }
+      }
+      if (meta.linkKind === 'android-uri' && meta.externalUri) {
+        try {
+          const res = await fetch(`/__linked_pdf/data?uri=${encodeURIComponent(meta.externalUri)}`);
+          if (!res.ok) return null;
+          return new Uint8Array(await res.arrayBuffer());
+        } catch {
+          return null;
+        }
+      }
+      return loadDocumentBytes(meta.id);
+    },
+    [],
+  );
+
+  const handleOpenSmartPicker = useCallback(async (): Promise<boolean> => {
+    const bridge = (window as unknown as {
+      QirtasAndroid?: { pickLinkedPdf?: () => void };
+    }).QirtasAndroid;
+
+    if (bridge?.pickLinkedPdf) {
+      (window as unknown as { __qirtasOnLinkedPdfPicked?: (name: string, uri: string) => void }).__qirtasOnLinkedPdfPicked = async (
+        name: string,
+        uri: string,
+      ) => {
+        setLoadingText('جارٍ ربط الملف من جهازك بدون استنساخ…');
+        try {
+          const res = await fetch(`/__linked_pdf/data?uri=${encodeURIComponent(uri)}`);
+          if (!res.ok) throw new Error('fetch failed');
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          const doc = await loadPdfDocument(bytes);
+          const id = `lnk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          const meta: StoredDocumentMeta = {
+            id,
+            name: name.toLowerCase().endsWith('.pdf') ? name : `${name}.pdf`,
+            pageCount: doc.numPages,
+            sizeBytes: bytes.byteLength,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            lastPage: 1,
+            lastZoom: window.innerWidth <= 560 ? 0.85 : 1.1,
+            linkKind: 'android-uri',
+            externalUri: uri,
+          };
+          await saveLinkedDocumentMeta(meta);
+          setDocs(await listDocuments());
+          await openDocumentInternal(meta, bytes, true);
+          pushToast(`تم ربط «${meta.name}» مباشرةً من جهازك دون استنساخ المساحة.`, 'success');
+        } catch {
+          pushToast('تعذّر ربط ملف PDF المحدد.', 'error');
+        } finally {
+          setLoadingText(null);
+        }
+      };
+      bridge.pickLinkedPdf();
+      return true;
+    }
+
+    const wPicker = (window as unknown as {
+      showOpenFilePicker?: (opts: unknown) => Promise<FileSystemFileHandle[]>;
+    }).showOpenFilePicker;
+    if (wPicker) {
+      try {
+        const [handle] = await wPicker({
+          multiple: false,
+          types: [{ description: 'PDF Files', accept: { 'application/pdf': ['.pdf'] } }],
+        });
+        if (!handle) return true;
+        setLoadingText('جارٍ ربط الملف من جهازك بدون استنساخ…');
+        const file = await handle.getFile();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const doc = await loadPdfDocument(bytes);
+        const id = `lnk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const meta: StoredDocumentMeta = {
+          id,
+          name: file.name.toLowerCase().endsWith('.pdf') ? file.name : `${file.name}.pdf`,
+          pageCount: doc.numPages,
+          sizeBytes: bytes.byteLength,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          lastPage: 1,
+          lastZoom: window.innerWidth <= 560 ? 0.85 : 1.1,
+          linkKind: 'handle',
+        };
+        await saveLinkedDocumentMeta(meta, handle);
+        setDocs(await listDocuments());
+        await openDocumentInternal(meta, bytes, true);
+        pushToast(`تم ربط «${meta.name}» مباشرةً دون نسخ أو استهلاك مساحة إضافية.`, 'success');
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          pushToast('تعذّر فتح الملف من الجهاز.', 'error');
+        }
+      } finally {
+        setLoadingText(null);
+      }
+      return true;
+    }
+
+    return false;
+  }, [openDocumentInternal, pushToast]);
+
   const handleOpenStoredDoc = useCallback(
     async (meta: StoredDocumentMeta) => {
-      const bytes = await loadDocumentBytes(meta.id);
+      const bytes = await resolveDocBytes(meta, true);
       if (!bytes) {
-        pushToast('لم يُعثر على بيانات هذا الملف محليًا.', 'error');
+        pushToast('تعذّر الوصول إلى الملف المرتبط (ربما نُقل أو حُذف من الجهاز).', 'error');
         return;
       }
       await openDocumentInternal(meta, bytes, true);
     },
-    [openDocumentInternal, pushToast],
+    [openDocumentInternal, pushToast, resolveDocBytes],
   );
 
   const handleDeleteStoredDoc = useCallback(
@@ -824,6 +952,7 @@ export function App() {
           onOpenAdvanced={(tab) => setAdvancedTab(tab)}
           onOpenAi={(pageNumber, selectedText) => setAiModal({ pageNumber, selectedText })}
           onOpenProTools={() => setShowProTools(true)}
+          onOpenScanner={() => setShowScanner(true)}
           onOpenAbout={() => setShowAbout(true)}
         />
       ) : (
@@ -834,11 +963,13 @@ export function App() {
           onInstallPwa={handleInstallPwa}
           onToggleTheme={() => updatePrefs({ theme: prefs.theme === 'dark' ? 'light' : 'dark' })}
           onOpenFile={handleOpenFile}
+          onOpenSmartPicker={handleOpenSmartPicker}
           onOpenStoredDoc={handleOpenStoredDoc}
           onDeleteStoredDoc={handleDeleteStoredDoc}
           onRenameStoredDoc={handleRenameDoc}
           onOpenMerge={() => setShowMerge(true)}
           onOpenConvert={() => setShowConvert(true)}
+          onOpenScanner={() => setShowScanner(true)}
           onOpenNewNotebook={(template) => setInsertModal({ mode: 'new-notebook', template })}
           onOpenAbout={() => setShowAbout(true)}
         />
@@ -1097,6 +1228,43 @@ export function App() {
             }
             pushToast('تم تفعيل وضع العرض مع مؤشر الليزر. اضغط Esc للخروج.', 'info');
           }}
+        />
+      )}
+
+      {showScanner && (
+        <ScannerModal
+          hasActiveDoc={Boolean(activeBytes && activeMeta)}
+          onClose={() => setShowScanner(false)}
+          onSaveAsNewPdf={async (name, bytes) => {
+            await persistNewDocument(name, bytes);
+            pushToast(`تم حفظ المستند الممسوح «${name}.pdf» وفتحه.`, 'success');
+          }}
+          onInsertIntoActivePdf={
+            activeBytes && activeMeta
+              ? async (imageDataUrls) => {
+                  const doc = await PDFDocument.load(activeBytes, { ignoreEncryption: true });
+                  let insertAt = Math.min(doc.getPageCount(), Math.max(1, activeMeta.lastPage || 1));
+                  for (const url of imageDataUrls) {
+                    const resp = await fetch(url);
+                    const imgBytes = new Uint8Array(await resp.arrayBuffer());
+                    const jpg = await doc.embedJpg(imgBytes);
+                    const page = doc.insertPage(insertAt, [595.28, 841.89]);
+                    const scale = Math.min(575.28 / jpg.width, 821.89 / jpg.height);
+                    const dw = jpg.width * scale;
+                    const dh = jpg.height * scale;
+                    page.drawImage(jpg, { x: (595.28 - dw) / 2, y: (841.89 - dh) / 2, width: dw, height: dh });
+                    insertAt++;
+                  }
+                  const out = await doc.save();
+                  await applyBytesMutation(out, `تم إدراج ${imageDataUrls.length} صفحات ممسوحة في الملف.`);
+                }
+              : undefined
+          }
+          onRunOcrOnText={(text) => {
+            setShowScanner(false);
+            setAiModal({ pageNumber: activeMeta?.lastPage || 1, selectedText: text });
+          }}
+          onError={(msg) => pushToast(msg, 'error')}
         />
       )}
 
