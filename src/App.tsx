@@ -606,6 +606,21 @@ export function App() {
     [activeMeta, pushToast],
   );
 
+  const handleToggleFavorite = useCallback(
+    async (id: string) => {
+      const target = docs.find((d) => d.id === id) || (activeMeta?.id === id ? activeMeta : null);
+      if (!target) return;
+      const nextFav = !target.isFavorite;
+      const updated = await updateDocumentMeta(id, { isFavorite: nextFav });
+      if (updated) {
+        setDocs(await listDocuments());
+        if (activeMeta?.id === id) setActiveMeta(updated);
+        pushToast(nextFav ? 'تمت إضافة الكتاب إلى المفضلة ⭐' : 'تمت إزالة الكتاب من المفضلة.', 'info');
+      }
+    },
+    [docs, activeMeta, pushToast],
+  );
+
   const applyBytesMutation = useCallback(
     async (nextBytes: Uint8Array, successMsg: string, preferredPage?: number) => {
       if (!activeMeta || !activeBytes) return;
@@ -896,6 +911,7 @@ export function App() {
           isSaving={isSaving}
           onBackHome={handleBackHome}
           onRename={(name) => handleRenameDoc(activeMeta.id, name)}
+          onToggleFavorite={() => handleToggleFavorite(activeMeta.id)}
           onUndoPage={handleUndoPage}
           onUndoAnn={handleUndoAnn}
           onRedoAnn={handleRedoAnn}
@@ -967,6 +983,7 @@ export function App() {
           onOpenStoredDoc={handleOpenStoredDoc}
           onDeleteStoredDoc={handleDeleteStoredDoc}
           onRenameStoredDoc={handleRenameDoc}
+          onToggleFavorite={handleToggleFavorite}
           onOpenMerge={() => setShowMerge(true)}
           onOpenConvert={() => setShowConvert(true)}
           onOpenScanner={() => setShowScanner(true)}

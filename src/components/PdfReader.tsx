@@ -9,8 +9,6 @@ import {
   FilePlus2,
   MoreVertical,
   Download,
-  Moon,
-  Sun,
   Info,
   ChevronRight,
   ChevronLeft,
@@ -69,6 +67,7 @@ import {
   FlipHorizontal2,
   Smartphone,
   Camera,
+  Star,
 } from 'lucide-react';
 import type {
   AppPreferences,
@@ -251,6 +250,7 @@ interface PdfReaderProps {
   isSaving: boolean;
   onBackHome: () => void;
   onRename: (name: string) => void;
+  onToggleFavorite: () => void;
   onUndoPage: () => void;
   onUndoAnn: () => void;
   onRedoAnn: () => void;
@@ -319,6 +319,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   isSaving,
   onBackHome,
   onRename,
+  onToggleFavorite,
   onUndoPage,
   onUndoAnn,
   onRedoAnn,
@@ -390,6 +391,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [sidebarOpen, setSidebarOpen] = useState(window.innerWidth > 900);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('thumbnails');
   const [showWhiteboard, setShowWhiteboard] = useState(false);
+  const [inkToolbarOpen, setInkToolbarOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -454,8 +456,29 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const setZoomSafe = useCallback(
     (next: number) => {
       const clamped = Math.round(Math.max(0.5, Math.min(3.0, next)) * 100) / 100;
+      const vp = viewportRef.current;
+      const ratioY =
+        vp && vp.scrollHeight > vp.clientHeight
+          ? (vp.scrollTop + vp.clientHeight * 0.5) / vp.scrollHeight
+          : 0;
+      const ratioX =
+        vp && vp.scrollWidth > vp.clientWidth
+          ? (vp.scrollLeft + vp.clientWidth * 0.5) / vp.scrollWidth
+          : 0.5;
+
       setZoom(clamped);
       onZoomChange(clamped);
+
+      if (vp) {
+        requestAnimationFrame(() => {
+          if (vp.scrollHeight > vp.clientHeight) {
+            vp.scrollTop = Math.max(0, ratioY * vp.scrollHeight - vp.clientHeight * 0.5);
+          }
+          if (vp.scrollWidth > vp.clientWidth) {
+            vp.scrollLeft = Math.max(0, ratioX * vp.scrollWidth - vp.clientWidth * 0.5);
+          }
+        });
+      }
     },
     [onZoomChange],
   );
@@ -717,7 +740,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const filterLabels: Record<PdfReadingFilter, string> = {
     normal: 'ورق أصلي',
-    sepia: 'دافئ (سيبيا)',
+    warm: 'ورق دافئ مريح',
+    sepia: 'سيبيا كلاسيكي',
+    green: 'أخضر لحماية العين',
+    'dark-gray': 'داكن ناعم',
     night: 'قراءة ليلية',
   };
 
@@ -734,15 +760,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         setViewModeMenuOpen(false);
       }}
     >
-      {/* الشريط العلوي */}
+      {/* الشريط العلوي الموحّد والبسيط */}
       <header className="reader-toolbar">
         <div className="toolbar-group">
-          <button className="icon-btn" onClick={onBackHome} title="العودة للمكتبة" aria-label="العودة للمكتبة">
+          <button className="icon-btn" onClick={onBackHome} title="العودة للمكتبة (يظل الكتاب محفوظًا)" aria-label="العودة للمكتبة">
             <ArrowRight size={19} />
           </button>
           <button
             className={`icon-btn ${sidebarOpen ? 'active' : ''}`}
-            onClick={() => setSidebarOpen((v) => !v)}
+            onClick={() => {
+              setSidebarOpen((v) => !v);
+              if (window.innerWidth <= 900) setShowWhiteboard(false);
+            }}
             title="اللوحة الجانبية"
             aria-label="اللوحة الجانبية"
           >
@@ -761,16 +790,102 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </button>
           <span className="save-badge hide-md">
             <CheckCircle2 size={12} />
-            {isSaving ? 'جارٍ الحفظ…' : 'محفوظ تلقائيًا'}
+            {isSaving ? 'جارٍ الحفظ…' : 'محفوظ'}
           </span>
         </div>
 
         <div className="toolbar-group">
-          <button className="icon-btn" disabled={!canUndoAnn && !canUndoPage} onClick={() => (canUndoAnn ? onUndoAnn() : onUndoPage())} title="تراجع (Ctrl+Z)" aria-label="تراجع">
-            <Undo2 size={17} />
+          {inkToolbarOpen && (
+            <>
+              <button className="icon-btn" disabled={!canUndoAnn && !canUndoPage} onClick={() => (canUndoAnn ? onUndoAnn() : onUndoPage())} title="تراجع (Ctrl+Z)" aria-label="تراجع">
+                <Undo2 size={17} />
+              </button>
+              <button className="icon-btn" disabled={!canRedoAnn} onClick={onRedoAnn} title="إعادة (Ctrl+Shift+Z)" aria-label="إعادة">
+                <Redo2 size={17} />
+              </button>
+            </>
+          )}
+
+          <button
+            className={`btn btn-sm ${inkToolbarOpen ? 'btn-primary' : 'btn-soft'}`}
+            onClick={() => {
+              const next = !inkToolbarOpen;
+              setInkToolbarOpen(next);
+              if (!next) pickTool('read');
+              else if (toolSettings.tool === 'read') pickTool('pen');
+            }}
+            title="إظهار / إخفاء أدوات الكتابة والرسم"
+          >
+            <Pen size={14} />
+            <span className="hide-sm">{inkToolbarOpen ? 'وضع القراءة' : 'كتابة'}</span>
           </button>
-          <button className="icon-btn" disabled={!canRedoAnn} onClick={onRedoAnn} title="إعادة (Ctrl+Shift+Z)" aria-label="إعادة">
-            <Redo2 size={17} />
+
+          <button
+            className={`icon-btn ${showWhiteboard ? 'active' : ''}`}
+            onClick={() => {
+              setShowWhiteboard((v) => !v);
+              if (window.innerWidth <= 900) setSidebarOpen(false);
+            }}
+            title="السبورة الجانبية / كاملة الشاشة"
+            aria-label="السبورة"
+          >
+            <NotebookPen size={17} />
+          </button>
+
+          <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              className={`icon-btn ${prefs.pdfFilter !== 'normal' ? 'active' : ''}`}
+              onClick={() => {
+                setFilterMenuOpen((v) => !v);
+                setMoreMenuOpen(false);
+                setViewModeMenuOpen(false);
+              }}
+              title="وضعيات القراءة المريحة والسطوع"
+              aria-label="وضعيات القراءة"
+            >
+              <Eye size={17} />
+            </button>
+            {filterMenuOpen && (
+              <div className="dropdown-menu" style={{ minWidth: 210, padding: 10 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                  وضعية القراءة المريحة
+                </div>
+                {(['normal', 'warm', 'sepia', 'green', 'dark-gray', 'night'] as PdfReadingFilter[]).map((f) => (
+                  <button
+                    key={f}
+                    className={`dropdown-item ${prefs.pdfFilter === f ? 'active' : ''}`}
+                    onClick={() => onUpdatePrefs({ pdfFilter: f })}
+                  >
+                    {filterLabels[f]}
+                  </button>
+                ))}
+                <div className="dropdown-sep" />
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, padding: '4px 6px' }}>
+                  <span>السطوع المريح: {Math.round((prefs.readingDimmer ?? 1) * 100)}%</span>
+                  <input
+                    type="range"
+                    min={0.45}
+                    max={1}
+                    step={0.05}
+                    value={prefs.readingDimmer ?? 1}
+                    onChange={(e) => onUpdatePrefs({ readingDimmer: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <button
+            className="icon-btn"
+            onClick={onToggleFavorite}
+            title={meta.isFavorite ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
+            aria-label="المفضلة"
+          >
+            <Star
+              size={17}
+              fill={meta.isFavorite ? 'var(--amber)' : 'none'}
+              color={meta.isFavorite ? 'var(--amber)' : 'currentColor'}
+            />
           </button>
 
           <button className="icon-btn" onClick={() => { setSidebarOpen(true); setSidebarTab('search'); }} title="بحث (Ctrl+F)" aria-label="بحث">
@@ -780,19 +895,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <button
             className="icon-btn"
             onClick={() => onOpenAi(currentPage, window.getSelection()?.toString() || '')}
-            title="المساعد الذكي (تفسير وتلخيص)"
+            title="المساعد الذكي (تفسير وتلخيص بدون مفتاح)"
             aria-label="المساعد الذكي"
           >
             <Sparkles size={17} color="var(--accent)" />
-          </button>
-
-          <button
-            className="icon-btn hide-sm"
-            onClick={onOpenProTools}
-            title="العرض التقديمي وتسجيل الشاشة والاختصارات"
-            aria-label="وضع العرض والتسجيل"
-          >
-            <Presentation size={17} />
           </button>
 
           <button
@@ -809,6 +915,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             aria-label="علامة مرجعية"
           >
             <Bookmark size={18} fill={isCurrentBookmarked ? 'currentColor' : 'none'} />
+          </button>
+
+          <button
+            className="icon-btn hide-sm"
+            onClick={() => {
+              setFocusMode(true);
+              setSidebarOpen(false);
+              setShowWhiteboard(false);
+            }}
+            title="عرض PDF على كامل الشاشة"
+            aria-label="ملء الشاشة"
+          >
+            <Maximize2 size={16} />
           </button>
 
           <button className="btn btn-secondary btn-sm hide-md" onClick={onOpenOrganize}>
@@ -926,7 +1045,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         </div>
       </header>
 
-      {/* شريط الكتابة والتعديل (المرحلة 2 و3) */}
+      {/* شريط الكتابة والتعديل (يظهر عند الضغط على زر كتابة فقط لتخفيف التزاحم) */}
+      {inkToolbarOpen && (
       <div className="ink-toolbar" onClick={(e) => e.stopPropagation()}>
         <button className={`tool-chip ${toolSettings.tool === 'read' ? 'active' : ''}`} onClick={() => pickTool('read')} title="وضع القراءة والتحديد">
           <ScrollText size={14} /> قراءة
@@ -1112,174 +1232,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <NotebookPen size={14} /> سبورة
         </button>
       </div>
-
-      {/* شريط التنقل والتكبير والمظهر */}
-      <div className="page-nav-subbar">
-        <div className="toolbar-group">
-          <button className="icon-btn" style={{ width: 30, height: 30 }} disabled={currentPage <= 1} onClick={() => goToPage(currentPage - 1)} title="السابقة" aria-label="السابقة">
-            <ChevronRight size={17} />
-          </button>
-          <input
-            className="page-input"
-            value={pageInput}
-            aria-label="رقم الصفحة"
-            onChange={(e) => setPageInput(e.target.value)}
-            onBlur={() => {
-              const n = parseInt(toWesternDigits(pageInput), 10);
-              if (!Number.isNaN(n)) goToPage(n);
-              else setPageInput(String(currentPage));
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                const n = parseInt(toWesternDigits(pageInput), 10);
-                if (!Number.isNaN(n)) goToPage(n);
-              }
-            }}
-          />
-          <span className="page-total">من {totalPages}</span>
-          {nativePdfVersion > 0 && (
-            <span className="badge badge-done" style={{ marginRight: 6, fontSize: 10 }}>
-              صورة أصلية
-            </span>
-          )}
-          <button className="icon-btn" style={{ width: 30, height: 30 }} disabled={currentPage >= totalPages} onClick={() => goToPage(currentPage + 1)} title="التالية" aria-label="التالية">
-            <ChevronLeft size={17} />
-          </button>
-        </div>
-
-        <div className="toolbar-group">
-          <button className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => setZoomSafe(zoom - 0.15)} title="تصغير" aria-label="تصغير">
-            <ZoomOut size={16} />
-          </button>
-          <button className="zoom-label" onClick={() => setZoomSafe(1)}>{Math.round(zoom * 100)}%</button>
-          <button className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => setZoomSafe(zoom + 0.15)} title="تكبير" aria-label="تكبير">
-            <ZoomIn size={16} />
-          </button>
-          <button className="btn btn-ghost btn-sm hide-sm" onClick={fitWidth}>ملاءمة العرض</button>
-          <button className="btn btn-ghost btn-sm hide-md" onClick={fitPage}>ملاءمة الصفحة</button>
-        </div>
-
-        <div className="toolbar-group">
-          <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>
-            <button
-              className="icon-btn"
-              style={{ width: 30, height: 30 }}
-              onClick={() => {
-                setViewModeMenuOpen((v) => !v);
-                setFilterMenuOpen(false);
-              }}
-              title="نمط العرض والتقليب"
-              aria-label="نمط العرض والتقليب"
-            >
-              {prefs.viewMode === 'continuous' ? (
-                <ScrollText size={16} />
-              ) : prefs.viewMode === 'horizontal' ? (
-                <GalleryHorizontal size={16} />
-              ) : prefs.viewMode === 'spread' ? (
-                <Columns2 size={16} />
-              ) : (
-                <FileIcon size={16} />
-              )}
-            </button>
-            {viewModeMenuOpen && (
-              <div className="dropdown-menu" style={{ minWidth: 190 }}>
-                {([
-                  { id: 'continuous', label: 'عمودي متصل', icon: <ScrollText size={14} /> },
-                  { id: 'single', label: 'صفحة واحدة (سحب/نقر)', icon: <FileIcon size={14} /> },
-                  { id: 'horizontal', label: 'تقليب أفقي متتابع', icon: <GalleryHorizontal size={14} /> },
-                  { id: 'spread', label: 'صفحتان (وضع الكتاب)', icon: <Columns2 size={14} /> },
-                ] as Array<{ id: ViewMode; label: string; icon: React.ReactNode }>).map((vm) => (
-                  <button
-                    key={vm.id}
-                    className={`dropdown-item ${prefs.viewMode === vm.id ? 'active' : ''}`}
-                    onClick={() => {
-                      onUpdatePrefs({ viewMode: vm.id });
-                      setViewModeMenuOpen(false);
-                    }}
-                  >
-                    {vm.icon} {vm.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            className={`icon-btn ${viewRotation !== 0 ? 'active' : ''}`}
-            style={{ width: 30, height: 30 }}
-            onClick={() => setViewRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
-            title={`قلب / تدوير الشاشة (${viewRotation}°)`}
-            aria-label="تدوير الشاشة"
-          >
-            <FlipHorizontal2 size={15} />
-          </button>
-
-          <button
-            className={`icon-btn ${orientationMode !== 'auto' ? 'active' : ''}`}
-            style={{ width: 'auto', minWidth: 30, height: 30, padding: '0 6px', fontSize: 11, gap: 4 }}
-            onClick={cycleOrientation}
-            title="قفل اتجاه الهاتف: تلقائي / رأسي (طولي) / أفقي (عرضي)"
-            aria-label="اتجاه الشاشة"
-          >
-            <Smartphone size={14} />
-            <span className="hide-sm">
-              {orientationMode === 'portrait' ? 'رأسي' : orientationMode === 'landscape' ? 'أفقي' : 'تلقائي'}
-            </span>
-          </button>
-
-          <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>
-            <button
-              className="btn btn-ghost btn-sm"
-              onClick={() => {
-                setFilterMenuOpen((v) => !v);
-                setMoreMenuOpen(false);
-              }}
-            >
-              <Eye size={15} />
-              <span className="hide-sm">{filterLabels[prefs.pdfFilter]}</span>
-            </button>
-            {filterMenuOpen && (
-              <div className="dropdown-menu" style={{ minWidth: 165 }}>
-                {(['normal', 'sepia', 'night'] as PdfReadingFilter[]).map((f) => (
-                  <button
-                    key={f}
-                    className={`dropdown-item ${prefs.pdfFilter === f ? 'active' : ''}`}
-                    onClick={() => {
-                      onUpdatePrefs({ pdfFilter: f });
-                      setFilterMenuOpen(false);
-                    }}
-                  >
-                    {filterLabels[f]}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            className="icon-btn"
-            style={{ width: 30, height: 30 }}
-            onClick={() => {
-              setFocusMode(true);
-              setSidebarOpen(false);
-              setShowWhiteboard(false);
-            }}
-            title="عرض PDF على كامل الشاشة"
-            aria-label="ملء الشاشة"
-          >
-            <Maximize2 size={15} />
-          </button>
-
-          <button
-            className="icon-btn"
-            style={{ width: 30, height: 30 }}
-            onClick={() => onUpdatePrefs({ theme: prefs.theme === 'dark' ? 'light' : 'dark' })}
-            aria-label="تبديل الوضع الليلي"
-          >
-            {prefs.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* مساحة العمل */}
       <div className="reader-body">
@@ -1615,6 +1568,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         <main
           ref={viewportRef}
           className={`pdf-viewport view-${prefs.viewMode}`}
+          style={{
+            filter: (prefs.readingDimmer ?? 1) < 0.99 ? `brightness(${prefs.readingDimmer})` : undefined,
+          }}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
@@ -1625,8 +1581,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             className={`pdf-pages-stage stage-${prefs.viewMode}`}
             style={{
               transform: `${pinchPreviewScale !== 1 ? `scale(${pinchPreviewScale}) ` : ''}${viewRotation !== 0 ? `rotate(${viewRotation}deg)` : ''}`.trim() || undefined,
-              transformOrigin: 'top center',
-              transition: pinchPreviewScale !== 1 ? 'none' : 'transform 180ms ease',
+              transformOrigin: 'center center',
+              transition: pinchPreviewScale !== 1 ? 'none' : 'transform 160ms ease',
             }}
           >
             {prefs.viewMode === 'single' ? (
@@ -1724,6 +1680,135 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             )}
           </div>
         </main>
+
+        {/* شريط التكبير والتقليب المنفصل أسفل الشاشة (على غرار Adobe / Chrome) */}
+        {!focusMode && (
+          <div className="floating-zoom-nav" onClick={(e) => e.stopPropagation()}>
+            <button
+              className="icon-btn"
+              style={{ width: 30, height: 30 }}
+              disabled={currentPage <= 1}
+              onClick={() => goToPage(currentPage - (prefs.viewMode === 'spread' ? 2 : 1))}
+              title="الصفحة السابقة"
+              aria-label="السابقة"
+            >
+              <ChevronRight size={17} />
+            </button>
+            <input
+              className="page-input"
+              style={{ width: 42, height: 28 }}
+              value={pageInput}
+              aria-label="رقم الصفحة"
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => {
+                const n = parseInt(toWesternDigits(pageInput), 10);
+                if (!Number.isNaN(n)) goToPage(n);
+                else setPageInput(String(currentPage));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const n = parseInt(toWesternDigits(pageInput), 10);
+                  if (!Number.isNaN(n)) goToPage(n);
+                }
+              }}
+            />
+            <span className="page-total" style={{ fontSize: 12 }}>/ {totalPages}</span>
+            <button
+              className="icon-btn"
+              style={{ width: 30, height: 30 }}
+              disabled={currentPage >= totalPages}
+              onClick={() => goToPage(currentPage + (prefs.viewMode === 'spread' ? 2 : 1))}
+              title="الصفحة التالية"
+              aria-label="التالية"
+            >
+              <ChevronLeft size={17} />
+            </button>
+
+            <div className="toolbar-divider" />
+
+            <button className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => setZoomSafe(zoom - 0.15)} title="تصغير" aria-label="تصغير">
+              <ZoomOut size={16} />
+            </button>
+            <button className="zoom-label" style={{ minWidth: 46 }} onClick={() => setZoomSafe(1)} title="العودة إلى 100%">
+              {Math.round(zoom * 100)}%
+            </button>
+            <button className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => setZoomSafe(zoom + 0.15)} title="تكبير" aria-label="تكبير">
+              <ZoomIn size={16} />
+            </button>
+            <button className="btn btn-ghost btn-sm hide-sm" style={{ height: 28, padding: '0 8px' }} onClick={fitWidth} title="ملاءمة العرض">
+              عرض
+            </button>
+            <button className="btn btn-ghost btn-sm hide-md" style={{ height: 28, padding: '0 8px' }} onClick={fitPage} title="ملاءمة الصفحة">
+              صفحة
+            </button>
+
+            <div className="toolbar-divider" />
+
+            <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>
+              <button
+                className="icon-btn"
+                style={{ width: 30, height: 30 }}
+                onClick={() => {
+                  setViewModeMenuOpen((v) => !v);
+                  setFilterMenuOpen(false);
+                }}
+                title="نمط العرض والتقليب"
+                aria-label="نمط العرض والتقليب"
+              >
+                {prefs.viewMode === 'continuous' ? (
+                  <ScrollText size={16} />
+                ) : prefs.viewMode === 'horizontal' ? (
+                  <GalleryHorizontal size={16} />
+                ) : prefs.viewMode === 'spread' ? (
+                  <Columns2 size={16} />
+                ) : (
+                  <FileIcon size={16} />
+                )}
+              </button>
+              {viewModeMenuOpen && (
+                <div className="dropdown-menu" style={{ minWidth: 195, bottom: 'calc(100% + 8px)', top: 'auto' }}>
+                  {([
+                    { id: 'continuous', label: 'عمودي متصل', icon: <ScrollText size={14} /> },
+                    { id: 'single', label: 'صفحة واحدة (سحب/نقر)', icon: <FileIcon size={14} /> },
+                    { id: 'horizontal', label: 'تقليب أفقي متتابع', icon: <GalleryHorizontal size={14} /> },
+                    { id: 'spread', label: 'صفحتان (وضع الكتاب)', icon: <Columns2 size={14} /> },
+                  ] as Array<{ id: ViewMode; label: string; icon: React.ReactNode }>).map((vm) => (
+                    <button
+                      key={vm.id}
+                      className={`dropdown-item ${prefs.viewMode === vm.id ? 'active' : ''}`}
+                      onClick={() => {
+                        onUpdatePrefs({ viewMode: vm.id });
+                        setViewModeMenuOpen(false);
+                      }}
+                    >
+                      {vm.icon} {vm.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              className={`icon-btn ${viewRotation !== 0 ? 'active' : ''}`}
+              style={{ width: 30, height: 30 }}
+              onClick={() => setViewRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
+              title={`تدوير الشاشة (${viewRotation}°)`}
+              aria-label="تدوير الشاشة"
+            >
+              <FlipHorizontal2 size={15} />
+            </button>
+
+            <button
+              className={`icon-btn ${orientationMode !== 'auto' ? 'active' : ''}`}
+              style={{ width: 30, height: 30 }}
+              onClick={cycleOrientation}
+              title={`اتجاه الهاتف: ${orientationMode === 'portrait' ? 'رأسي' : orientationMode === 'landscape' ? 'أفقي' : 'تلقائي'}`}
+              aria-label="اتجاه الهاتف"
+            >
+              <Smartphone size={15} />
+            </button>
+          </div>
+        )}
 
         {!focusMode && (
           <WhiteboardPanel

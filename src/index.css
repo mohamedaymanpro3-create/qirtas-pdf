@@ -1934,3 +1934,45 @@ button:disabled {
 .page-tap-zone:not(:disabled):active {
   background: rgba(15, 107, 93, 0.08);
 }
+
+/* ================= v2.6.0 Comfortable Reading Modes & Floating Bottom Zoom/Nav Pill ================= */
+.pdf-page-shell.filter-warm {
+  filter: sepia(0.14) saturate(1.05) brightness(0.99);
+}
+.pdf-page-shell.filter-green {
+  filter: sepia(0.16) hue-rotate(48deg) saturate(0.82) brightness(0.96);
+}
+.pdf-page-shell.filter-dark-gray {
+  filter: invert(0.86) hue-rotate(180deg) contrast(0.92) brightness(0.96);
+}
+
+.pdf-viewport {
+  padding-bottom: 88px;
+  overscroll-behavior: contain;
+}
+
+.floating-zoom-nav {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(10px);
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-theme='dark'] .floating-zoom-nav {
+  background: rgba(22, 28, 26, 0.9);
+}
+.floating-zoom-nav::-webkit-scrollbar {
+  display: none;
+}

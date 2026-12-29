@@ -18,6 +18,7 @@ import {
   Plus,
   Camera,
   Link2,
+  Star,
 } from 'lucide-react';
 import type { PageTemplateType, StoredDocumentMeta, ThemeMode } from '../types';
 import { formatBytes, formatRelativeDate } from '../utils/arabicSearch';
@@ -33,6 +34,7 @@ interface LibraryHomeProps {
   onOpenStoredDoc: (doc: StoredDocumentMeta) => void;
   onDeleteStoredDoc: (id: string) => void;
   onRenameStoredDoc: (id: string, name: string) => void;
+  onToggleFavorite: (id: string) => void;
   onOpenMerge: () => void;
   onOpenConvert: () => void;
   onOpenScanner: () => void;
@@ -51,6 +53,7 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
   onOpenStoredDoc,
   onDeleteStoredDoc,
   onRenameStoredDoc,
+  onToggleFavorite,
   onOpenMerge,
   onOpenConvert,
   onOpenScanner,
@@ -60,13 +63,17 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [query, setQuery] = useState('');
+  const [docFilter, setDocFilter] = useState<'all' | 'favorites'>('all');
   const [showTools, setShowTools] = useState(false);
 
+  const favCount = useMemo(() => docs.filter((d) => d.isFavorite).length, [docs]);
+
   const filteredDocs = useMemo(() => {
+    const base = docFilter === 'favorites' ? docs.filter((d) => d.isFavorite) : docs;
     const q = query.trim().toLowerCase();
-    if (!q) return docs;
-    return docs.filter((d) => d.name.toLowerCase().includes(q));
-  }, [docs, query]);
+    if (!q) return base;
+    return base.filter((d) => d.name.toLowerCase().includes(q));
+  }, [docs, docFilter, query]);
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -157,9 +164,21 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
         {/* القسم الرئيسي الأول: الملفات المفتوحة والمحفوظة محليًا فورًا */}
         <section>
           <div className="section-heading" style={{ flexWrap: 'wrap', gap: 10 }}>
-            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-              ملفاتي ({filteredDocs.length})
-            </h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className={`btn btn-sm ${docFilter === 'all' ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => setDocFilter('all')}
+              >
+                ملفاتي ({docs.length})
+              </button>
+              <button
+                className={`btn btn-sm ${docFilter === 'favorites' ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => setDocFilter('favorites')}
+              >
+                <Star size={14} fill={docFilter === 'favorites' ? 'currentColor' : 'var(--amber)'} color={docFilter === 'favorites' ? 'currentColor' : 'var(--amber)'} />
+                المفضلة ({favCount})
+              </button>
+            </div>
 
             {docs.length > 0 && (
               <div style={{ position: 'relative', minWidth: 200, flex: '0 1 280px' }}>
@@ -191,20 +210,28 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
                 <FileUp size={24} strokeWidth={1.8} />
               </div>
               <h2 style={{ fontSize: 19, marginBottom: 6 }}>
-                {docs.length === 0 ? 'افتح أول ملف PDF الآن' : 'لا توجد ملفات مطابقة'}
+                {docFilter === 'favorites'
+                  ? 'لا توجد ملفات في المفضلة بعد'
+                  : docs.length === 0
+                    ? 'افتح أول ملف PDF الآن'
+                    : 'لا توجد ملفات مطابقة'}
               </h2>
               <p style={{ fontSize: 13.5, marginBottom: 16 }}>
-                {docs.length === 0
-                  ? 'اضغط فتح PDF أو اسحب الملف إلى هنا ليُحفظ محليًا بدون إنترنت.'
-                  : 'جرّب البحث باسم مختلف.'}
+                {docFilter === 'favorites'
+                  ? 'اضغط على أيقونة النجمة ⭐ بجانب أي كتاب لإضافته إلى المفضلة.'
+                  : docs.length === 0
+                    ? 'اضغط فتح / ربط PDF أو اسحب الملف إلى هنا ليظل محفوظًا في مكتبتك.'
+                    : 'جرّب البحث باسم مختلف.'}
               </p>
-              <button
-                className="btn btn-primary btn-lg"
-                onClick={handlePickPdf}
-              >
-                <FileUp size={18} />
-                فتح / ربط ملف PDF من الجهاز
-              </button>
+              {docFilter !== 'favorites' && (
+                <button
+                  className="btn btn-primary btn-lg"
+                  onClick={handlePickPdf}
+                >
+                  <FileUp size={18} />
+                  فتح / ربط ملف PDF من الجهاز
+                </button>
+              )}
             </div>
           ) : (
             <div className="docs-grid">
@@ -240,6 +267,19 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
                     </button>
 
                     <div style={{ display: 'flex', gap: 2 }}>
+                      <button
+                        className="icon-btn"
+                        style={{ width: 30, height: 30 }}
+                        title={doc.isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة'}
+                        aria-label="المفضلة"
+                        onClick={() => onToggleFavorite(doc.id)}
+                      >
+                        <Star
+                          size={15}
+                          fill={doc.isFavorite ? 'var(--amber)' : 'none'}
+                          color={doc.isFavorite ? 'var(--amber)' : 'currentColor'}
+                        />
+                      </button>
                       <button
                         className="icon-btn"
                         style={{ width: 30, height: 30 }}
@@ -351,7 +391,7 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
             color: 'var(--text-secondary)',
           }}
         >
-          <span>قِرْطَاس v2.5.0 — يعمل محليًا 100% بدون إنترنت</span>
+          <span>قِرْطَاس v2.6.0 — يعمل محليًا 100% بدون إنترنت</span>
           <span>إعداد: أ/ محمد أيمن</span>
         </footer>
       </main>

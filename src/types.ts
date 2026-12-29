@@ -1,5 +1,5 @@
 export type ThemeMode = 'light' | 'dark';
-export type PdfReadingFilter = 'normal' | 'night' | 'sepia';
+export type PdfReadingFilter = 'normal' | 'warm' | 'sepia' | 'green' | 'dark-gray' | 'night';
 export type ViewMode = 'continuous' | 'single' | 'horizontal' | 'spread';
 export type SidebarTab = 'thumbnails' | 'bookmarks' | 'quotes' | 'search' | 'layers';
 export type PageTemplateType = 'blank' | 'lined' | 'grid';
@@ -200,6 +200,7 @@ export interface StoredDocumentMeta {
   lastZoom: number;
   linkKind?: 'stored' | 'handle' | 'android-uri';
   externalUri?: string;
+  isFavorite?: boolean;
 }
 
 export interface BookmarkItem {
@@ -248,6 +249,7 @@ export interface AppPreferences {
   pdfFilter: PdfReadingFilter;
   viewMode: ViewMode;
   normalizeArabicSearch: boolean;
+  readingDimmer?: number;
 }
 
 export interface ToastMessage {

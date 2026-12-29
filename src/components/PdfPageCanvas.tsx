@@ -53,14 +53,17 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   const cachedTextItemsRef = useRef<unknown[] | null>(null);
 
   const [inView, setInView] = useState(isPriority);
-  const [size, setSize] = useState<{ width: number; height: number }>({
-    width: Math.round(595 * zoom),
-    height: Math.round(842 * zoom),
+  const [baseSize, setBaseSize] = useState<{ width: number; height: number }>({
+    width: 595,
+    height: 842,
   });
 
+  const width = Math.round(baseSize.width * zoom);
+  const height = Math.round(baseSize.height * zoom);
+
   const useNativeImg = nativePdfVersion > 0;
-  // دقة متوازنة وفائقة الوضوح لصور Android PdfRenderer (مع تحديد سقف للسرعة)
-  const nativeScale = Math.max(1.2, Math.min(2.2, zoom * 1.6));
+  // دقة متدرجة ثابتة لعدم إعادة تحميل الصورة مع كل نقرة تكبير
+  const nativeScale = zoom > 1.65 ? 2.4 : 1.75;
   const nativeImgUrl =
     useNativeImg && (inView || isPriority)
       ? `/__native_pdf/page?num=${pageNumber}&scale=${nativeScale.toFixed(2)}&v=${nativePdfVersion}`
@@ -114,10 +117,16 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
 
+        const baseVp = page.getViewport({ scale: 1 });
+        setBaseSize((prev) =>
+          Math.abs(prev.width - baseVp.width) < 1 && Math.abs(prev.height - baseVp.height) < 1
+            ? prev
+            : { width: baseVp.width, height: baseVp.height },
+        );
+
         const viewport = page.getViewport({ scale: zoom });
-        const cssW = Math.floor(viewport.width);
-        const cssH = Math.floor(viewport.height);
-        setSize((prev) => (prev.width === cssW && prev.height === cssH ? prev : { width: cssW, height: cssH }));
+        const cssW = Math.round(baseVp.width * zoom);
+        const cssH = Math.round(baseVp.height * zoom);
 
         // في تطبيق الأندرويد الأصلي: نعرض الصورة مباشرة من PdfRenderer بدون أي رسم PDF.js على الكانفس!
         if (!useNativeImg) {
@@ -211,18 +220,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     };
   }, [pdfDoc, useNativeImg, pageNumber, zoom, inView, isPriority, searchQuery, smartArabic, isActiveSearchPage]);
 
-  const filterClass =
-    pdfFilter === 'night'
-      ? 'filter-night'
-      : pdfFilter === 'sepia'
-        ? 'filter-sepia'
-        : '';
+  const filterClass = pdfFilter !== 'normal' ? `filter-${pdfFilter}` : '';
 
   return (
     <div
       ref={containerRef}
       className={`pdf-page-shell ${filterClass}`}
-      style={{ width: size.width, height: size.height }}
+      style={{ width, height }}
       data-page-number={pageNumber}
     >
       {useNativeImg ? (
@@ -240,8 +244,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       <div ref={textLayerRef} className="pdf-text-layer" aria-hidden="true" />
       <AnnotationLayer
         pageNumber={pageNumber}
-        width={size.width}
-        height={size.height}
+        width={width}
+        height={height}
         annotations={annotations}
         toolSettings={toolSettings}
         selectedId={selectedAnnotationId}
