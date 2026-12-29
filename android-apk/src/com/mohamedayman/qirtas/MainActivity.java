@@ -116,6 +116,12 @@ public class MainActivity extends Activity {
                     + "};"
                     + "})();";
                 view.evaluateJavascript(js, null);
+                if (server != null && server.hasIncomingPdf()) {
+                    view.postDelayed(() -> view.evaluateJavascript(
+                        "window.__qirtasOpenIncomingPdf && window.__qirtasOpenIncomingPdf();",
+                        null
+                    ), 120);
+                }
             }
         });
 
@@ -178,6 +184,9 @@ public class MainActivity extends Activity {
                 pdfUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
             }
         }
+        if (pdfUri == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
+            pdfUri = intent.getClipData().getItemAt(0).getUri();
+        }
 
         if (pdfUri == null) return;
 
@@ -204,6 +213,10 @@ public class MainActivity extends Activity {
             if (notifyJs && webView != null) {
                 webView.post(() ->
                     webView.evaluateJavascript("window.__qirtasOpenIncomingPdf && window.__qirtasOpenIncomingPdf();", null)
+                );
+                webView.postDelayed(() ->
+                    webView.evaluateJavascript("window.__qirtasOpenIncomingPdf && window.__qirtasOpenIncomingPdf();", null),
+                    250
                 );
             }
         } catch (Exception e) {
@@ -298,6 +311,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String readIncomingPdfMeta() {
+            return server != null ? server.getIncomingPdfMeta() : "{\"hasFile\":false}";
+        }
+
+        @JavascriptInterface
         public void setOrientation(String mode) {
             runOnUiThread(() -> {
                 if ("portrait".equals(mode)) {
@@ -384,6 +402,22 @@ public class MainActivity extends Activity {
             synchronized (incomingLock) {
                 this.incomingPdfFile = file;
                 this.incomingPdfName = name;
+            }
+        }
+
+        boolean hasIncomingPdf() {
+            synchronized (incomingLock) {
+                return incomingPdfFile != null && incomingPdfFile.exists();
+            }
+        }
+
+        String getIncomingPdfMeta() {
+            synchronized (incomingLock) {
+                if (incomingPdfFile != null && incomingPdfFile.exists()) {
+                    String safe = String.valueOf(incomingPdfName).replace("\\", "\\\\").replace("\"", "\\\"");
+                    return "{\"hasFile\":true,\"name\":\"" + safe + "\"}";
+                }
+                return "{\"hasFile\":false}";
             }
         }
 

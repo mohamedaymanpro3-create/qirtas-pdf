@@ -217,7 +217,10 @@ export function App() {
       const openIncomingIfAny = async (): Promise<boolean> => {
         if (incomingInFlight) return false;
         const w = window as unknown as {
-          QirtasAndroid?: { hasNativePdfRenderer?: () => boolean };
+          QirtasAndroid?: {
+            hasNativePdfRenderer?: () => boolean;
+            readIncomingPdfMeta?: () => string;
+          };
           QirtasDesktop?: {
             isDesktop?: boolean;
             readIncomingPdf?: () => Promise<{ hasFile?: boolean; name?: string; bytes?: Uint8Array }>;
@@ -236,11 +239,20 @@ export function App() {
               return true;
             }
           }
-          const metaRes = await fetch('/__incoming_pdf/meta', { cache: 'no-store' });
+          if (w.QirtasAndroid?.readIncomingPdfMeta) {
+            try {
+              const androidMeta = JSON.parse(w.QirtasAndroid.readIncomingPdfMeta()) as { hasFile?: boolean; name?: string };
+              if (!androidMeta?.hasFile) return false;
+            } catch {
+              // fallback to HTTP meta check
+            }
+          }
+          const bust = Date.now();
+          const metaRes = await fetch(`/__incoming_pdf/meta?t=${bust}`, { cache: 'no-store' });
           if (!metaRes.ok) return false;
           const info = (await metaRes.json()) as { hasFile?: boolean; name?: string };
           if (!info.hasFile) return false;
-          const dataRes = await fetch('/__incoming_pdf/data', { cache: 'no-store' });
+          const dataRes = await fetch(`/__incoming_pdf/data?t=${bust}`, { cache: 'no-store' });
           if (!dataRes.ok) return false;
           const bytes = new Uint8Array(await dataRes.arrayBuffer());
           await persistNewDocument(info.name || 'ملف مستورد.pdf', bytes);
@@ -262,6 +274,18 @@ export function App() {
       }).QirtasDesktop;
       if (desktopObj && typeof desktopObj === 'object' && desktopObj.onOpenPdf) {
         desktopObj.onOpenPdf(() => {
+          openIncomingIfAny().catch(() => {});
+        });
+      }
+
+      if ((window as unknown as { QirtasAndroid?: unknown }).QirtasAndroid) {
+        const recheckAndroidIncoming = () => {
+          if (document.visibilityState === 'visible') {
+            openIncomingIfAny().catch(() => {});
+          }
+        };
+        document.addEventListener('visibilitychange', recheckAndroidIncoming);
+        window.addEventListener('focus', () => {
           openIncomingIfAny().catch(() => {});
         });
       }

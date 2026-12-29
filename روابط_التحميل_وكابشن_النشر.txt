@@ -2,8 +2,8 @@
 إعداد: أ/ محمد أيمن
 
 🔗 روابط التحميل المباشرة:
-• نسخة الأندرويد (APK v2.6.1):
-https://qirtas-pdf-470999056270.europe-west3.run.app/downloads/qirtas-pdf-v2.6.1.apk
+• نسخة الأندرويد (APK v2.6.4):
+https://qirtas-pdf-470999056270.europe-west3.run.app/downloads/qirtas-pdf-v2.6.4.apk
 
 • نسخة الكمبيوتر — تثبيت رسمي (Windows Setup EXE v2.6.3):
 https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.3-windows/Qirtas-PDF-Setup-2.6.3.exe
