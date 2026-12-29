@@ -60,6 +60,13 @@ import {
   NotebookPen,
   Replace,
   Maximize2,
+  Brush,
+  Pencil,
+  Quote,
+  Presentation,
+  Columns2,
+  GalleryHorizontal,
+  FlipHorizontal2,
 } from 'lucide-react';
 import type {
   AppPreferences,
@@ -70,11 +77,13 @@ import type {
   PageAnnotation,
   PageTextData,
   PdfReadingFilter,
+  QuoteItem,
   SearchMatch,
   SidebarTab,
   StoredDocumentMeta,
-  StrokeAnnotation,
   ToolSettings,
+  ViewMode,
+  WhiteboardPage,
 } from '../types';
 import { type PDFDocProxy, searchInPages } from '../utils/pdfEngine';
 import { PdfPageCanvas } from './PdfPageCanvas';
@@ -230,7 +239,8 @@ interface PdfReaderProps {
   bookmarks: BookmarkItem[];
   prefs: AppPreferences;
   annotations: PageAnnotation[];
-  whiteboardStrokes: StrokeAnnotation[];
+  whiteboardPages: WhiteboardPage[];
+  quotes: QuoteItem[];
   toolSettings: ToolSettings;
   selectedAnnotationId: string | null;
   canUndoPage: boolean;
@@ -252,7 +262,10 @@ interface PdfReaderProps {
   onUpdateAnnotation: (id: string, patch: Partial<PageAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
   onReorderAnnotationLayer: (id: string, dir: 'up' | 'down') => void;
-  onChangeWhiteboard: (strokes: StrokeAnnotation[]) => void;
+  onChangeWhiteboardPages: (pages: WhiteboardPage[]) => void;
+  onInsertBoardAsPage: (dataUrl: string) => void;
+  onAddQuote: (pageNumber: number, text: string, note: string, color: string) => void;
+  onDeleteQuote: (id: string) => void;
   onInsertImageFile: (file: File, pageNumber: number) => void;
   onRequestLinkUrl: (pageNumber: number, rect: { x: number; y: number; width: number; height: number }) => void;
   onAddBookmark: (page: number, title: string) => void;
@@ -271,6 +284,8 @@ interface PdfReaderProps {
   onOpenCompress: () => void;
   onOpenConvert: () => void;
   onOpenAdvanced: (tab: AdvancedTab) => void;
+  onOpenAi: (pageNumber: number, selectedText?: string) => void;
+  onOpenProTools: () => void;
   onOpenAbout: () => void;
 }
 
@@ -291,7 +306,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   bookmarks,
   prefs,
   annotations,
-  whiteboardStrokes,
+  whiteboardPages,
+  quotes,
   toolSettings,
   selectedAnnotationId,
   canUndoPage,
@@ -313,7 +329,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onUpdateAnnotation,
   onDeleteAnnotation,
   onReorderAnnotationLayer,
-  onChangeWhiteboard,
+  onChangeWhiteboardPages,
+  onInsertBoardAsPage,
+  onAddQuote,
+  onDeleteQuote,
   onInsertImageFile,
   onRequestLinkUrl,
   onAddBookmark,
@@ -332,6 +351,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onOpenCompress,
   onOpenConvert,
   onOpenAdvanced,
+  onOpenAi,
+  onOpenProTools,
   onOpenAbout,
 }) => {
   const totalPages = pdfDoc.numPages;
@@ -340,6 +361,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   );
   const [pageInput, setPageInput] = useState(String(currentPage));
   const [zoom, setZoom] = useState(meta.lastZoom || 1.1);
+  const [pinchPreviewScale, setPinchPreviewScale] = useState(1);
+  const [viewRotation, setViewRotation] = useState<0 | 90 | 180 | 270>(0);
   const [sidebarOpen, setSidebarOpen] = useState(window.innerWidth > 900);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('thumbnails');
   const [showWhiteboard, setShowWhiteboard] = useState(false);
@@ -347,7 +370,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
+  const [penMenuOpen, setPenMenuOpen] = useState(false);
+  const [viewModeMenuOpen, setViewModeMenuOpen] = useState(false);
   const [bookmarkTitle, setBookmarkTitle] = useState('');
+  const [quoteText, setQuoteText] = useState('');
+  const [quoteNote, setQuoteNote] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
@@ -357,7 +384,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const pinchRef = useRef<{ dist: number; startZoom: number; lastScale: number } | null>(null);
+  const swipeRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const lastTapRef = useRef<number>(0);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -465,48 +494,113 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (e.key === 'Delete' && selectedAnnotationId) {
         onDeleteAnnotation(selectedAnnotationId);
         onSelectAnnotation(null);
-      } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
-        if (prefs.viewMode === 'single') {
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        goToPage(1);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        goToPage(totalPages);
+      } else if (e.key === ' ' && prefs.viewMode !== 'continuous') {
+        e.preventDefault();
+        goToPage(currentPage + (prefs.viewMode === 'spread' ? 2 : 1));
+      } else if (e.key === 'ArrowLeft') {
+        if (prefs.viewMode !== 'continuous') {
           e.preventDefault();
-          goToPage(currentPage + 1);
+          // في الواجهة العربية RTL: السهم الأيسر يتقدم للصفحة التالية
+          goToPage(currentPage + (prefs.viewMode === 'spread' ? 2 : 1));
+        }
+      } else if (e.key === 'ArrowRight') {
+        if (prefs.viewMode !== 'continuous') {
+          e.preventDefault();
+          goToPage(currentPage - (prefs.viewMode === 'spread' ? 2 : 1));
+        }
+      } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+        if (prefs.viewMode !== 'continuous') {
+          e.preventDefault();
+          goToPage(currentPage + (prefs.viewMode === 'spread' ? 2 : 1));
         }
       } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
-        if (prefs.viewMode === 'single') {
+        if (prefs.viewMode !== 'continuous') {
           e.preventDefault();
-          goToPage(currentPage - 1);
+          goToPage(currentPage - (prefs.viewMode === 'spread' ? 2 : 1));
         }
+      } else if (e.key === 'Escape' && focusMode) {
+        setFocusMode(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canUndoAnn, onUndoAnn, onRedoAnn, onExportPdf, selectedAnnotationId, onDeleteAnnotation, onSelectAnnotation, prefs.viewMode, currentPage, goToPage]);
+  }, [canUndoAnn, onUndoAnn, onRedoAnn, onExportPdf, selectedAnnotationId, onDeleteAnnotation, onSelectAnnotation, prefs.viewMode, currentPage, totalPages, goToPage, focusMode]);
 
   const handleWheel = (e: React.WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-      setZoomSafe(zoom + (e.deltaY < 0 ? 0.1 : -0.1));
+      setZoomSafe(zoom + (e.deltaY < 0 ? 0.12 : -0.12));
     }
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
-      pinchRef.current = {
-        dist: Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY,
-        ),
-        zoom,
-      };
+      swipeRef.current = null;
+      const dist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY,
+      );
+      pinchRef.current = { dist, startZoom: zoom, lastScale: 1 };
+      return;
+    }
+    if (e.touches.length === 1 && toolSettings.tool === 'read') {
+      const t = e.touches[0];
+      swipeRef.current = { x: t.clientX, y: t.clientY, t: Date.now() };
+      const now = Date.now();
+      if (now - lastTapRef.current < 270) {
+        // نقر مزدوج للتكبير السريع
+        lastTapRef.current = 0;
+        setZoomSafe(zoom < 1.35 ? 1.75 : window.innerWidth <= 560 ? 0.85 : 1.05);
+      } else {
+        lastTapRef.current = now;
+      }
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (e.touches.length === 2 && pinchRef.current && pinchRef.current.dist > 10) {
+      e.preventDefault();
       const nextDist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY,
       );
-      setZoomSafe(pinchRef.current.zoom * (nextDist / pinchRef.current.dist));
+      const rawRatio = nextDist / pinchRef.current.dist;
+      const clampedScale = Math.max(0.5 / pinchRef.current.startZoom, Math.min(3.0 / pinchRef.current.startZoom, rawRatio));
+      pinchRef.current.lastScale = clampedScale;
+      // معاينة CSS سريعة جدًا 60fps بدون إعادة رسم الصفحات أثناء الحركة!
+      setPinchPreviewScale(clampedScale);
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (pinchRef.current && e.touches.length < 2) {
+      const finalZoom = pinchRef.current.startZoom * pinchRef.current.lastScale;
+      pinchRef.current = null;
+      setPinchPreviewScale(1);
+      if (Math.abs(finalZoom - zoom) > 0.02) {
+        setZoomSafe(finalZoom);
+      }
+      return;
+    }
+
+    if (swipeRef.current && e.changedTouches.length === 1 && prefs.viewMode === 'single' && toolSettings.tool === 'read') {
+      const dx = e.changedTouches[0].clientX - swipeRef.current.x;
+      const dy = e.changedTouches[0].clientY - swipeRef.current.y;
+      const dt = Date.now() - swipeRef.current.t;
+      swipeRef.current = null;
+      if (dt < 450 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        // تقليب بالسحب RTL: سحب لليمين = الصفحة التالية، سحب لليسار = السابقة
+        if (dx > 0) goToPage(currentPage + 1);
+        else goToPage(currentPage - 1);
+      }
+    } else if (e.touches.length === 0) {
+      swipeRef.current = null;
     }
   };
 
@@ -612,6 +706,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         setMoreMenuOpen(false);
         setFilterMenuOpen(false);
         setShapeMenuOpen(false);
+        setPenMenuOpen(false);
+        setViewModeMenuOpen(false);
       }}
     >
       {/* الشريط العلوي */}
@@ -658,6 +754,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </button>
 
           <button
+            className="icon-btn"
+            onClick={() => onOpenAi(currentPage, window.getSelection()?.toString() || '')}
+            title="المساعد الذكي (تفسير وتلخيص)"
+            aria-label="المساعد الذكي"
+          >
+            <Sparkles size={17} color="var(--accent)" />
+          </button>
+
+          <button
+            className="icon-btn hide-sm"
+            onClick={onOpenProTools}
+            title="العرض التقديمي وتسجيل الشاشة والاختصارات"
+            aria-label="وضع العرض والتسجيل"
+          >
+            <Presentation size={17} />
+          </button>
+
+          <button
             className={`icon-btn ${isCurrentBookmarked ? 'active' : ''}`}
             onClick={() => {
               if (isCurrentBookmarked) {
@@ -700,6 +814,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </button>
             {moreMenuOpen && (
               <div className="dropdown-menu" style={{ minWidth: 230 }}>
+                <button className="dropdown-item" onClick={() => { setMoreMenuOpen(false); onOpenAi(currentPage, window.getSelection()?.toString() || ''); }}>
+                  <Sparkles size={15} color="var(--accent)" /> المساعد الذكي (تفسير / تلخيص)
+                </button>
+                <button className="dropdown-item" onClick={() => { setMoreMenuOpen(false); setSidebarOpen(true); setSidebarTab('quotes'); }}>
+                  <Quote size={15} /> الاقتباسات والملاحظات
+                </button>
+                <button className="dropdown-item" onClick={() => { setMoreMenuOpen(false); onOpenProTools(); }}>
+                  <Presentation size={15} /> العرض التقديمي والتسجيل (OBS)
+                </button>
+                <div className="dropdown-sep" />
                 <button className="dropdown-item" onClick={() => { setMoreMenuOpen(false); onOpenOrganize(); }}>
                   <LayoutGrid size={15} /> تنظيم الصفحات
                 </button>
@@ -790,6 +914,34 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         <button className={`tool-chip ${toolSettings.tool === 'pen' ? 'active' : ''}`} onClick={() => pickTool('pen')} title="قلم حبر">
           <Pen size={14} /> قلم
         </button>
+        <div className="menu-wrap">
+          <button
+            className={`tool-chip ${['pencil', 'brush', 'marker', 'neon', 'dashed'].includes(toolSettings.tool) ? 'active' : ''}`}
+            onClick={() => setPenMenuOpen((v) => !v)}
+            title="أقلام إضافية (رصاص، فرشاة، ماركر، نيون، متقطع)"
+          >
+            <Brush size={14} /> أقلام+
+          </button>
+          {penMenuOpen && (
+            <div className="dropdown-menu" style={{ minWidth: 165, position: 'fixed', top: 102 }}>
+              <button className="dropdown-item" onClick={() => { pickTool('pencil'); setPenMenuOpen(false); }}>
+                <Pencil size={14} /> قلم رصاص
+              </button>
+              <button className="dropdown-item" onClick={() => { pickTool('brush'); setPenMenuOpen(false); }}>
+                <Brush size={14} /> فرشاة فنية
+              </button>
+              <button className="dropdown-item" onClick={() => { pickTool('marker'); setPenMenuOpen(false); }}>
+                <Pen size={14} /> ماركر عريض
+              </button>
+              <button className="dropdown-item" onClick={() => { pickTool('neon'); setPenMenuOpen(false); }}>
+                <Sparkles size={14} /> قلم نيون مضيء
+              </button>
+              <button className="dropdown-item" onClick={() => { pickTool('dashed'); setPenMenuOpen(false); }}>
+                <Minus size={14} /> خط متقطع
+              </button>
+            </div>
+          )}
+        </div>
         <button className={`tool-chip ${toolSettings.tool === 'highlighter' ? 'active' : ''}`} onClick={() => pickTool('highlighter')} title="تظليل">
           <Highlighter size={14} /> تظليل
         </button>
@@ -868,20 +1020,40 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               aria-label={`لون ${c}`}
             />
           ))}
+          <input
+            type="color"
+            value={toolSettings.color}
+            onChange={(e) => onUpdateToolSettings({ color: e.target.value })}
+            title="اختيار أي لون مخصص"
+            style={{ width: 22, height: 22, padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
+          />
         </div>
 
-        <select
-          className="input"
-          style={{ width: 'auto', height: 28, fontSize: 11.5, padding: '0 6px' }}
-          value={toolSettings.size}
-          onChange={(e) => onUpdateToolSettings({ size: Number(e.target.value) })}
-          title="سماكة القلم"
-        >
-          <option value={2}>رفيع</option>
-          <option value={3.2}>متوسط</option>
-          <option value={5.2}>عريض</option>
-          <option value={8.5}>سميك</option>
-        </select>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }} title="حجم القلم (0.5 - 30)">
+          <span>{toolSettings.size}px</span>
+          <input
+            type="range"
+            min={0.5}
+            max={30}
+            step={0.5}
+            value={toolSettings.size}
+            onChange={(e) => onUpdateToolSettings({ size: Number(e.target.value) })}
+            style={{ width: 66 }}
+          />
+        </label>
+
+        <label className="hide-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }} title="شفافية الحبر">
+          <span>{Math.round((toolSettings.opacity ?? 1) * 100)}%</span>
+          <input
+            type="range"
+            min={0.15}
+            max={1}
+            step={0.05}
+            value={toolSettings.opacity ?? 1}
+            onChange={(e) => onUpdateToolSettings({ opacity: Number(e.target.value) })}
+            style={{ width: 52 }}
+          />
+        </label>
 
         {(toolSettings.tool === 'text' || toolSettings.tool === 'replaceText') && (
           <select
@@ -961,14 +1133,58 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         </div>
 
         <div className="toolbar-group">
+          <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              className="icon-btn"
+              style={{ width: 30, height: 30 }}
+              onClick={() => {
+                setViewModeMenuOpen((v) => !v);
+                setFilterMenuOpen(false);
+              }}
+              title="نمط العرض والتقليب"
+              aria-label="نمط العرض والتقليب"
+            >
+              {prefs.viewMode === 'continuous' ? (
+                <ScrollText size={16} />
+              ) : prefs.viewMode === 'horizontal' ? (
+                <GalleryHorizontal size={16} />
+              ) : prefs.viewMode === 'spread' ? (
+                <Columns2 size={16} />
+              ) : (
+                <FileIcon size={16} />
+              )}
+            </button>
+            {viewModeMenuOpen && (
+              <div className="dropdown-menu" style={{ minWidth: 190 }}>
+                {([
+                  { id: 'continuous', label: 'عمودي متصل', icon: <ScrollText size={14} /> },
+                  { id: 'single', label: 'صفحة واحدة (سحب/نقر)', icon: <FileIcon size={14} /> },
+                  { id: 'horizontal', label: 'تقليب أفقي متتابع', icon: <GalleryHorizontal size={14} /> },
+                  { id: 'spread', label: 'صفحتان (وضع الكتاب)', icon: <Columns2 size={14} /> },
+                ] as Array<{ id: ViewMode; label: string; icon: React.ReactNode }>).map((vm) => (
+                  <button
+                    key={vm.id}
+                    className={`dropdown-item ${prefs.viewMode === vm.id ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdatePrefs({ viewMode: vm.id });
+                      setViewModeMenuOpen(false);
+                    }}
+                  >
+                    {vm.icon} {vm.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button
-            className="icon-btn"
+            className={`icon-btn ${viewRotation !== 0 ? 'active' : ''}`}
             style={{ width: 30, height: 30 }}
-            onClick={() => onUpdatePrefs({ viewMode: prefs.viewMode === 'continuous' ? 'single' : 'continuous' })}
-            title="نمط العرض"
-            aria-label="نمط العرض"
+            onClick={() => setViewRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
+            title={`قلب / تدوير الشاشة (${viewRotation}°)`}
+            aria-label="تدوير الشاشة"
           >
-            {prefs.viewMode === 'continuous' ? <ScrollText size={16} /> : <FileIcon size={16} />}
+            <FlipHorizontal2 size={15} />
           </button>
 
           <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>
@@ -1030,18 +1246,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         {sidebarOpen && <div className="curtain-backdrop" onClick={() => setSidebarOpen(false)} />}
         <div className={`sidebar-curtain-wrap ${sidebarOpen && !focusMode ? 'open' : ''}`}>
           <aside className="reader-sidebar" aria-label="اللوحة الجانبية">
-              <div className="sidebar-tabs" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
-                <button className={`sidebar-tab ${sidebarTab === 'thumbnails' ? 'active' : ''}`} onClick={() => setSidebarTab('thumbnails')} style={{ fontSize: 11.5 }}>
-                  المصغرات
+              <div className="sidebar-tabs" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
+                <button className={`sidebar-tab ${sidebarTab === 'thumbnails' ? 'active' : ''}`} onClick={() => setSidebarTab('thumbnails')} style={{ fontSize: 10.5 }}>
+                  الصفحات
                 </button>
-                <button className={`sidebar-tab ${sidebarTab === 'bookmarks' ? 'active' : ''}`} onClick={() => setSidebarTab('bookmarks')} style={{ fontSize: 11.5 }}>
+                <button className={`sidebar-tab ${sidebarTab === 'bookmarks' ? 'active' : ''}`} onClick={() => setSidebarTab('bookmarks')} style={{ fontSize: 10.5 }}>
                   العلامات
                 </button>
-                <button className={`sidebar-tab ${sidebarTab === 'search' ? 'active' : ''}`} onClick={() => setSidebarTab('search')} style={{ fontSize: 11.5 }}>
+                <button className={`sidebar-tab ${sidebarTab === 'quotes' ? 'active' : ''}`} onClick={() => setSidebarTab('quotes')} style={{ fontSize: 10.5 }}>
+                  اقتباسات
+                </button>
+                <button className={`sidebar-tab ${sidebarTab === 'search' ? 'active' : ''}`} onClick={() => setSidebarTab('search')} style={{ fontSize: 10.5 }}>
                   بحث
                 </button>
-                <button className={`sidebar-tab ${sidebarTab === 'layers' ? 'active' : ''}`} onClick={() => setSidebarTab('layers')} style={{ fontSize: 11.5 }}>
-                  الطبقات
+                <button className={`sidebar-tab ${sidebarTab === 'layers' ? 'active' : ''}`} onClick={() => setSidebarTab('layers')} style={{ fontSize: 10.5 }}>
+                  طبقات
                 </button>
               </div>
 
@@ -1121,6 +1340,123 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       </>
                     )}
                   </>
+                )}
+
+                {sidebarTab === 'quotes' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                      إضافة اقتباس من صفحة {currentPage}
+                    </div>
+                    <textarea
+                      className="input"
+                      rows={3}
+                      placeholder="الصق النص المقتبس أو اكتبه هنا…"
+                      value={quoteText}
+                      onChange={(e) => setQuoteText(e.target.value)}
+                      style={{ paddingTop: 6, paddingBottom: 6, fontSize: 12.5, resize: 'vertical' }}
+                    />
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12 }}
+                      placeholder="ملاحظة أو تعليق (اختياري)…"
+                      value={quoteNote}
+                      onChange={(e) => setQuoteNote(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        style={{ flex: 1 }}
+                        onClick={() => {
+                          const txt = quoteText.trim() || (window.getSelection()?.toString() || '').trim();
+                          if (!txt) return;
+                          onAddQuote(currentPage, txt, quoteNote.trim(), '#0f6b5d');
+                          setQuoteText('');
+                          setQuoteNote('');
+                        }}
+                      >
+                        <Quote size={13} /> حفظ الاقتباس
+                      </button>
+                      {quotes.length > 0 && (
+                        <button
+                          className="btn btn-soft btn-sm"
+                          title="تصدير الاقتباسات كملف نصي"
+                          onClick={() => {
+                            const content = quotes
+                              .map((q) => `[صفحة ${q.pageNumber} — ${q.docName}]\n"${q.text}"${q.note ? `\nملاحظة: ${q.note}` : ''}\n`)
+                              .join('\n---\n\n');
+                            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `اقتباسات-${meta.name.replace(/\.pdf$/i, '')}.txt`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                        >
+                          <Download size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="outline-section-title">اقتباساتي ({quotes.length})</div>
+                    {quotes.length === 0 ? (
+                      <div className="empty-recent" style={{ padding: 12, fontSize: 12 }}>
+                        لا توجد اقتباسات محفوظة بعد. يمكنك نسخ أي جملة وحفظها هنا أو استخدام المساعد الذكي.
+                      </div>
+                    ) : (
+                      quotes.map((q) => (
+                        <div
+                          key={q.id}
+                          style={{
+                            background: 'var(--bg-elevated)',
+                            border: '1px solid var(--border)',
+                            borderRight: `3px solid ${q.color || 'var(--accent)'}`,
+                            borderRadius: 8,
+                            padding: 9,
+                            fontSize: 12,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4,
+                            cursor: 'pointer',
+                          }}
+                          onClick={() => goToPage(q.pageNumber)}
+                        >
+                          <div style={{ lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>«{q.text}»</div>
+                          {q.note && (
+                            <div style={{ color: 'var(--text-secondary)', fontSize: 11.5 }}>{q.note}</div>
+                          )}
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
+                            <span style={{ fontSize: 10.5, color: 'var(--accent)', fontWeight: 700 }}>
+                              ص {q.pageNumber}
+                            </span>
+                            <div style={{ display: 'flex', gap: 2 }} onClick={(e) => e.stopPropagation()}>
+                              <button
+                                className="thumb-mini-btn"
+                                title="نسخ"
+                                onClick={() => navigator.clipboard.writeText(q.text)}
+                              >
+                                <Copy size={12} />
+                              </button>
+                              <button
+                                className="thumb-mini-btn"
+                                title="شرح بالذكاء الاصطناعي"
+                                onClick={() => onOpenAi(q.pageNumber, q.text)}
+                              >
+                                <Sparkles size={12} color="var(--accent)" />
+                              </button>
+                              <button
+                                className="thumb-mini-btn danger"
+                                title="حذف"
+                                onClick={() => onDeleteQuote(q.id)}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 )}
 
                 {sidebarTab === 'search' && (
@@ -1238,67 +1574,124 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
         <main
           ref={viewportRef}
-          className="pdf-viewport"
+          className={`pdf-viewport view-${prefs.viewMode}`}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
-          onTouchEnd={() => { pinchRef.current = null; }}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
         >
-          {prefs.viewMode === 'single' ? (
-            <PdfPageCanvas
-              pdfDoc={pdfDoc}
-              nativePdfVersion={nativePdfVersion}
-              pageNumber={currentPage}
-              zoom={zoom}
-              pdfFilter={prefs.pdfFilter}
-              searchQuery={searchQuery}
-              smartArabic={prefs.normalizeArabicSearch}
-              isActiveSearchPage={currentPage === activeSearchPage}
-              isPriority
-              annotations={annotationsByPage.get(currentPage) || []}
-              toolSettings={toolSettings}
-              selectedAnnotationId={selectedAnnotationId}
-              onSelectAnnotation={onSelectAnnotation}
-              onAddAnnotation={onAddAnnotation}
-              onUpdateAnnotation={onUpdateAnnotation}
-              onDeleteAnnotation={onDeleteAnnotation}
-              onRequestLinkUrl={onRequestLinkUrl}
-              registerRef={registerRef}
-            />
-          ) : (
-            pagesArray.map((pNum) => (
-              <PdfPageCanvas
-                key={pNum}
-                pdfDoc={pdfDoc}
-                nativePdfVersion={nativePdfVersion}
-                pageNumber={pNum}
-                zoom={zoom}
-                pdfFilter={prefs.pdfFilter}
-                searchQuery={searchQuery}
-                smartArabic={prefs.normalizeArabicSearch}
-                isActiveSearchPage={pNum === activeSearchPage}
-                isPriority={Math.abs(pNum - currentPage) <= 1}
-                annotations={annotationsByPage.get(pNum) || []}
-                toolSettings={toolSettings}
-                selectedAnnotationId={selectedAnnotationId}
-                onSelectAnnotation={onSelectAnnotation}
-                onAddAnnotation={onAddAnnotation}
-                onUpdateAnnotation={onUpdateAnnotation}
-                onDeleteAnnotation={onDeleteAnnotation}
-                onRequestLinkUrl={onRequestLinkUrl}
-                onVisible={handleVisible}
-                registerRef={registerRef}
-              />
-            ))
-          )}
+          <div
+            className={`pdf-pages-stage stage-${prefs.viewMode}`}
+            style={{
+              transform: `${pinchPreviewScale !== 1 ? `scale(${pinchPreviewScale}) ` : ''}${viewRotation !== 0 ? `rotate(${viewRotation}deg)` : ''}`.trim() || undefined,
+              transformOrigin: 'top center',
+              transition: pinchPreviewScale !== 1 ? 'none' : 'transform 180ms ease',
+            }}
+          >
+            {prefs.viewMode === 'single' ? (
+              <div className="single-page-wrap">
+                <PdfPageCanvas
+                  pdfDoc={pdfDoc}
+                  nativePdfVersion={nativePdfVersion}
+                  pageNumber={currentPage}
+                  zoom={zoom}
+                  pdfFilter={prefs.pdfFilter}
+                  searchQuery={searchQuery}
+                  smartArabic={prefs.normalizeArabicSearch}
+                  isActiveSearchPage={currentPage === activeSearchPage}
+                  isPriority
+                  annotations={annotationsByPage.get(currentPage) || []}
+                  toolSettings={toolSettings}
+                  selectedAnnotationId={selectedAnnotationId}
+                  onSelectAnnotation={onSelectAnnotation}
+                  onAddAnnotation={onAddAnnotation}
+                  onUpdateAnnotation={onUpdateAnnotation}
+                  onDeleteAnnotation={onDeleteAnnotation}
+                  onRequestLinkUrl={onRequestLinkUrl}
+                  registerRef={registerRef}
+                />
+                {toolSettings.tool === 'read' && (
+                  <>
+                    <button
+                      className="page-tap-zone right"
+                      onClick={() => goToPage(currentPage - 1)}
+                      disabled={currentPage <= 1}
+                      aria-label="الصفحة السابقة"
+                    />
+                    <button
+                      className="page-tap-zone left"
+                      onClick={() => goToPage(currentPage + 1)}
+                      disabled={currentPage >= totalPages}
+                      aria-label="الصفحة التالية"
+                    />
+                  </>
+                )}
+              </div>
+            ) : prefs.viewMode === 'spread' ? (
+              <div className="spread-page-wrap">
+                {[currentPage, currentPage + 1]
+                  .filter((p) => p <= totalPages)
+                  .map((pNum) => (
+                    <PdfPageCanvas
+                      key={pNum}
+                      pdfDoc={pdfDoc}
+                      nativePdfVersion={nativePdfVersion}
+                      pageNumber={pNum}
+                      zoom={zoom}
+                      pdfFilter={prefs.pdfFilter}
+                      searchQuery={searchQuery}
+                      smartArabic={prefs.normalizeArabicSearch}
+                      isActiveSearchPage={pNum === activeSearchPage}
+                      isPriority
+                      annotations={annotationsByPage.get(pNum) || []}
+                      toolSettings={toolSettings}
+                      selectedAnnotationId={selectedAnnotationId}
+                      onSelectAnnotation={onSelectAnnotation}
+                      onAddAnnotation={onAddAnnotation}
+                      onUpdateAnnotation={onUpdateAnnotation}
+                      onDeleteAnnotation={onDeleteAnnotation}
+                      onRequestLinkUrl={onRequestLinkUrl}
+                      registerRef={registerRef}
+                    />
+                  ))}
+              </div>
+            ) : (
+              pagesArray.map((pNum) => (
+                <PdfPageCanvas
+                  key={pNum}
+                  pdfDoc={pdfDoc}
+                  nativePdfVersion={nativePdfVersion}
+                  pageNumber={pNum}
+                  zoom={zoom}
+                  pdfFilter={prefs.pdfFilter}
+                  searchQuery={searchQuery}
+                  smartArabic={prefs.normalizeArabicSearch}
+                  isActiveSearchPage={pNum === activeSearchPage}
+                  isPriority={Math.abs(pNum - currentPage) <= 1}
+                  annotations={annotationsByPage.get(pNum) || []}
+                  toolSettings={toolSettings}
+                  selectedAnnotationId={selectedAnnotationId}
+                  onSelectAnnotation={onSelectAnnotation}
+                  onAddAnnotation={onAddAnnotation}
+                  onUpdateAnnotation={onUpdateAnnotation}
+                  onDeleteAnnotation={onDeleteAnnotation}
+                  onRequestLinkUrl={onRequestLinkUrl}
+                  onVisible={handleVisible}
+                  registerRef={registerRef}
+                />
+              ))
+            )}
+          </div>
         </main>
 
         {!focusMode && (
           <WhiteboardPanel
             open={showWhiteboard}
-            strokes={whiteboardStrokes}
-            onChangeStrokes={onChangeWhiteboard}
+            pages={whiteboardPages}
+            onChangePages={onChangeWhiteboardPages}
             onToggle={() => setShowWhiteboard((v) => !v)}
+            onInsertBoardAsPage={onInsertBoardAsPage}
           />
         )}
 

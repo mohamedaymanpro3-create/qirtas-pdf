@@ -1,9 +1,26 @@
 import type {
+  EditorTool,
   NormalizedPoint,
   PageAnnotation,
   ShapeAnnotation,
   StrokeAnnotation,
+  StrokeToolType,
 } from '../types';
+
+export const STROKE_TOOLS: StrokeToolType[] = [
+  'pen',
+  'pencil',
+  'brush',
+  'marker',
+  'calligraphy',
+  'highlighter',
+  'neon',
+  'dashed',
+];
+
+export function isStrokeTool(tool: EditorTool | string): tool is StrokeToolType {
+  return STROKE_TOOLS.includes(tool as StrokeToolType);
+}
 
 /**
  * رسم قلم الخط العربي المشطوف (Chiseled Nib) بزوايا حقيقية تشبه القصب
@@ -16,16 +33,18 @@ export function drawCalligraphyStroke(
   baseSize: number,
   color: string,
   nibAngleDeg = 52,
+  opacity = 1,
 ): void {
   if (points.length === 0) return;
 
   const angleRad = (nibAngleDeg * Math.PI) / 180;
   const scaleFactor = width / 595;
-  const nibHalf = Math.max(2, (baseSize * scaleFactor) * 1.45);
+  const nibHalf = Math.max(2, baseSize * scaleFactor * 1.45);
   const dx = Math.cos(angleRad) * nibHalf;
   const dy = -Math.sin(angleRad) * nibHalf;
 
   ctx.save();
+  ctx.globalAlpha = Math.max(0.08, Math.min(1, opacity));
   ctx.fillStyle = color;
   ctx.strokeStyle = color;
   ctx.lineCap = 'butt';
@@ -45,7 +64,6 @@ export function drawCalligraphyStroke(
     return;
   }
 
-  // رسم شريط مضلّع متواصل بين كل نقطتين متتاليتين بزاوية السن المشطوف
   for (let i = 0; i < points.length - 1; i++) {
     const p1 = points[i];
     const p2 = points[i + 1];
@@ -63,12 +81,35 @@ export function drawCalligraphyStroke(
     ctx.lineTo(x2 - dx * f2, y2 - dy * f2);
     ctx.closePath();
     ctx.fill();
-    // وصل رفيع جدًا لتفادي أي فراغات بكسلية عند المنحنيات الحادة
     ctx.lineWidth = 0.6;
     ctx.stroke();
   }
 
   ctx.restore();
+}
+
+function buildSmoothPath(
+  ctx: CanvasRenderingContext2D,
+  points: NormalizedPoint[],
+  width: number,
+  height: number,
+): void {
+  if (points.length === 0) return;
+  ctx.beginPath();
+  const x0 = points[0].x * width;
+  const y0 = points[0].y * height;
+  ctx.moveTo(x0, y0);
+  if (points.length === 2) {
+    ctx.lineTo(points[1].x * width, points[1].y * height);
+    return;
+  }
+  for (let i = 1; i < points.length - 1; i++) {
+    const xc = ((points[i].x + points[i + 1].x) * 0.5) * width;
+    const yc = ((points[i].y + points[i + 1].y) * 0.5) * height;
+    ctx.quadraticCurveTo(points[i].x * width, points[i].y * height, xc, yc);
+  }
+  const last = points[points.length - 1];
+  ctx.lineTo(last.x * width, last.y * height);
 }
 
 export function drawPenStroke(
@@ -78,36 +119,119 @@ export function drawPenStroke(
   height: number,
   baseSize: number,
   color: string,
-  isHighlighter = false,
+  style: StrokeToolType = 'pen',
+  opacity = 1,
 ): void {
   if (points.length === 0) return;
   const scaleFactor = width / 595;
-  const strokeBase = Math.max(1, baseSize * scaleFactor);
+  const strokeBase = Math.max(0.8, baseSize * scaleFactor);
+  const clampedOpacity = Math.max(0.08, Math.min(1, opacity));
 
   ctx.save();
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
-  ctx.lineCap = isHighlighter ? 'butt' : 'round';
+  ctx.lineCap = style === 'highlighter' || style === 'marker' ? 'butt' : 'round';
   ctx.lineJoin = 'round';
-  if (isHighlighter) {
-    ctx.globalAlpha = 0.34;
+
+  if (style === 'highlighter') {
+    ctx.globalAlpha = Math.min(0.45, clampedOpacity * 0.36);
     ctx.globalCompositeOperation = 'multiply';
+  } else if (style === 'marker') {
+    ctx.globalAlpha = Math.min(0.9, clampedOpacity * 0.78);
+  } else if (style === 'pencil') {
+    ctx.globalAlpha = Math.min(0.75, clampedOpacity * 0.65);
+  } else if (style === 'neon') {
+    ctx.globalAlpha = clampedOpacity;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = Math.max(8, strokeBase * 3.2);
+  } else {
+    ctx.globalAlpha = clampedOpacity;
+  }
+
+  if (style === 'dashed') {
+    ctx.setLineDash([Math.max(6, strokeBase * 3), Math.max(5, strokeBase * 2.2)]);
   }
 
   if (points.length === 1) {
     const p = points[0];
+    const r =
+      style === 'highlighter'
+        ? strokeBase * 1.6
+        : style === 'marker'
+          ? strokeBase * 1.15
+          : (strokeBase * (0.6 + (p.p || 0.5) * 0.8)) / 2;
     ctx.beginPath();
-    ctx.arc(p.x * width, p.y * height, (strokeBase * (0.6 + (p.p || 0.5) * 0.8)) / 2, 0, Math.PI * 2);
+    ctx.arc(p.x * width, p.y * height, Math.max(0.6, r), 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;
   }
 
+  if (style === 'highlighter' || style === 'marker' || style === 'dashed' || style === 'neon') {
+    ctx.lineWidth =
+      style === 'highlighter'
+        ? strokeBase * 3.2
+        : style === 'marker'
+          ? strokeBase * 2.1
+          : style === 'neon'
+            ? strokeBase * 1.35
+            : strokeBase;
+    buildSmoothPath(ctx, points, width, height);
+    ctx.stroke();
+
+    if (style === 'neon') {
+      // قلب أبيض ساطع داخل التوهج
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = Math.min(0.9, clampedOpacity * 0.85);
+      ctx.lineWidth = Math.max(0.8, strokeBase * 0.42);
+      buildSmoothPath(ctx, points, width, height);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'pencil') {
+    ctx.lineWidth = Math.max(0.7, strokeBase * 0.85);
+    buildSmoothPath(ctx, points, width, height);
+    ctx.stroke();
+    // طبقة خشنة خفيفة لملمس الرصاص
+    ctx.globalAlpha = Math.max(0.1, clampedOpacity * 0.28);
+    ctx.lineWidth = Math.max(0.5, strokeBase * 0.55);
+    ctx.translate(0.7, 0.5);
+    buildSmoothPath(ctx, points, width, height);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'brush') {
+    // فرشاة فنية بتدرج سماكة واضح حسب الضغط
+    for (let i = 0; i < points.length - 1; i++) {
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      const taper =
+        points.length > 4
+          ? Math.min(1, Math.min(i + 1, points.length - i) / 3)
+          : 1;
+      const pressure = ((p1.p || 0.5) + (p2.p || 0.5)) / 2;
+      ctx.lineWidth = Math.max(1, strokeBase * (0.4 + pressure * 2.1) * (0.45 + 0.55 * taper));
+      ctx.beginPath();
+      ctx.moveTo(p1.x * width, p1.y * height);
+      ctx.lineTo(p2.x * width, p2.y * height);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  // قلم حبر عادي مع تنعيم منحنيات
   for (let i = 0; i < points.length - 1; i++) {
     const p1 = points[i];
     const p2 = points[i + 1];
     const pressure = ((p1.p || 0.5) + (p2.p || 0.5)) / 2;
-    ctx.lineWidth = isHighlighter ? strokeBase * 3.2 : Math.max(0.8, strokeBase * (0.45 + pressure * 1.1));
+    ctx.lineWidth = Math.max(0.8, strokeBase * (0.5 + pressure * 1.0));
     ctx.beginPath();
     ctx.moveTo(p1.x * width, p1.y * height);
     ctx.lineTo(p2.x * width, p2.y * height);
@@ -194,10 +318,11 @@ export function drawStrokeAnnotation(
   width: number,
   height: number,
 ): void {
+  const opacity = ann.opacity ?? 1;
   if (ann.type === 'calligraphy') {
-    drawCalligraphyStroke(ctx, ann.points, width, height, ann.size, ann.color, ann.nibAngle ?? 52);
+    drawCalligraphyStroke(ctx, ann.points, width, height, ann.size, ann.color, ann.nibAngle ?? 52, opacity);
   } else {
-    drawPenStroke(ctx, ann.points, width, height, ann.size, ann.color, ann.type === 'highlighter');
+    drawPenStroke(ctx, ann.points, width, height, ann.size, ann.color, ann.type, opacity);
   }
 }
 
@@ -207,13 +332,14 @@ export function getAnnotationBounds(ann: PageAnnotation): {
   w: number;
   h: number;
 } {
-  if (ann.type === 'pen' || ann.type === 'calligraphy' || ann.type === 'highlighter') {
-    if (ann.points.length === 0) return { x: 0, y: 0, w: 0, h: 0 };
+  if (isStrokeTool(ann.type)) {
+    const s = ann as StrokeAnnotation;
+    if (s.points.length === 0) return { x: 0, y: 0, w: 0, h: 0 };
     let minX = 1;
     let minY = 1;
     let maxX = 0;
     let maxY = 0;
-    for (const p of ann.points) {
+    for (const p of s.points) {
       if (p.x < minX) minX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.x > maxX) maxX = p.x;
@@ -249,8 +375,9 @@ export function isPointNearAnnotation(
   tolerance = 0.022,
 ): boolean {
   if (ann.hidden) return false;
-  if (ann.type === 'pen' || ann.type === 'calligraphy' || ann.type === 'highlighter') {
-    for (const p of ann.points) {
+  if (isStrokeTool(ann.type)) {
+    const s = ann as StrokeAnnotation;
+    for (const p of s.points) {
       if (Math.hypot(p.x - nx, p.y - ny) <= tolerance) return true;
     }
     return false;
@@ -268,6 +395,11 @@ export function getAnnotationDisplayName(ann: PageAnnotation): string {
   if (ann.label) return ann.label;
   switch (ann.type) {
     case 'pen': return 'قلم حبر';
+    case 'pencil': return 'قلم رصاص';
+    case 'brush': return 'فرشاة';
+    case 'marker': return 'ماركر';
+    case 'neon': return 'قلم نيون';
+    case 'dashed': return 'خط متقطع';
     case 'calligraphy': return 'خط عربي مشطوف';
     case 'highlighter': return 'تظليل';
     case 'text': return ann.text.slice(0, 18) || 'نص';

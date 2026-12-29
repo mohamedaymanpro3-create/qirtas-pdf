@@ -36,7 +36,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
       if (style === 'calligraphy') {
         drawCalligraphyStroke(ctx, s, c.width, c.height, 4.2, inkColor, 50);
       } else {
-        drawPenStroke(ctx, s, c.width, c.height, 4, inkColor, false);
+        drawPenStroke(ctx, s, c.width, c.height, 4, inkColor, 'pen');
       }
     }
   };

@@ -15,6 +15,7 @@ import {
   drawStrokeAnnotation,
   getAnnotationBounds,
   isPointNearAnnotation,
+  isStrokeTool,
 } from '../utils/inkRenderer';
 
 interface AnnotationLayerProps {
@@ -64,12 +65,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   }>({ active: false, points: [], startX: 0, startY: 0, currX: 0, currY: 0 });
 
   const liveRafRef = useRef<number | null>(null);
+  const activeTouchPointersRef = useRef<Set<number>>(new Set());
   const laserTrailRef = useRef<Array<{ x: number; y: number; t: number }>>([]);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [imgCacheVersion, setImgCacheVersion] = useState(0);
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
-  const { tool, color, size, nibAngle, fontSize, fontFamily, palmRejection, pressureSensitivity } =
+  const { tool, color, size, opacity = 1, nibAngle, fontSize, fontFamily, palmRejection, pressureSensitivity } =
     toolSettings;
 
   useEffect(() => {
@@ -106,7 +108,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
 
     for (const ann of sorted) {
-      if (ann.type === 'pen' || ann.type === 'calligraphy' || ann.type === 'highlighter') {
+      if (isStrokeTool(ann.type)) {
         drawStrokeAnnotation(ctx, ann as StrokeAnnotation, width, height);
       } else if (ann.type.startsWith('shape-')) {
         drawShape(ctx, ann as ShapeAnnotation, width, height);
@@ -175,10 +177,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       const dr = drawingRef.current;
       if (!dr.active) return;
 
-      if (tool === 'pen' || tool === 'calligraphy' || tool === 'highlighter') {
+      if (isStrokeTool(tool)) {
         drawStrokeAnnotation(
           ctx,
-          { id: 'live', pageNumber, type: tool, color, size, nibAngle, points: dr.points },
+          { id: 'live', pageNumber, type: tool, color, size, opacity, nibAngle, points: dr.points },
           width,
           height,
         );
@@ -214,7 +216,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         ctx.restore();
       }
     });
-  }, [width, height, pageNumber, tool, color, size, nibAngle]);
+  }, [width, height, pageNumber, tool, color, size, opacity, nibAngle]);
 
   const clearLiveCanvas = () => {
     const c = liveCanvasRef.current;
@@ -275,7 +277,20 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const shouldIgnorePalm = (e: React.PointerEvent) =>
     palmRejection && e.pointerType === 'touch' && tool !== 'read';
 
+  const cancelActiveStroke = () => {
+    drawingRef.current = { active: false, points: [], startX: 0, startY: 0, currX: 0, currY: 0 };
+    clearLiveCanvas();
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.add(e.pointerId);
+      if (activeTouchPointersRef.current.size >= 2) {
+        // إصبعان أو أكثر: ألغِ الرسم واترك التكبير/التقليب بكلتا اليدين يعمل بسلاسة
+        cancelActiveStroke();
+        return;
+      }
+    }
     if (tool === 'read' || shouldIgnorePalm(e)) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
@@ -362,6 +377,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch' && activeTouchPointersRef.current.size >= 2) {
+      cancelActiveStroke();
+      return;
+    }
     if (!drawingRef.current.active || shouldIgnorePalm(e)) return;
     const pt = toNorm(e);
 
@@ -382,9 +401,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       const dx = pt.x - drawingRef.current.moveStart.x;
       const dy = pt.y - drawingRef.current.moveStart.y;
       const orig = drawingRef.current.origAnn;
-      if (orig.type === 'pen' || orig.type === 'calligraphy' || orig.type === 'highlighter') {
+      if (isStrokeTool(orig.type)) {
+        const st = orig as StrokeAnnotation;
         onUpdateAnnotation(orig.id, {
-          points: orig.points.map((p) => ({
+          points: st.points.map((p) => ({
             x: Math.max(0, Math.min(1, p.x + dx)),
             y: Math.max(0, Math.min(1, p.y + dy)),
             p: p.p,
@@ -408,7 +428,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       return;
     }
 
-    if (tool === 'pen' || tool === 'calligraphy' || tool === 'highlighter') {
+    if (isStrokeTool(tool)) {
       drawingRef.current.points.push(pt);
     } else {
       drawingRef.current.currX = pt.x;
@@ -417,13 +437,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     scheduleLiveDraw();
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+    }
     const dr = drawingRef.current;
     if (!dr.active) return;
     dr.active = false;
     clearLiveCanvas();
 
-    if (tool === 'pen' || tool === 'calligraphy' || tool === 'highlighter') {
+    if (isStrokeTool(tool)) {
       if (dr.points.length >= 1) {
         onAddAnnotation({
           id: `stk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -431,6 +454,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           type: tool,
           color,
           size,
+          opacity,
           nibAngle: tool === 'calligraphy' ? nibAngle : undefined,
           points: dr.points,
           zIndex: annotations.length + 1,

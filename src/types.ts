@@ -1,19 +1,27 @@
 export type ThemeMode = 'light' | 'dark';
 export type PdfReadingFilter = 'normal' | 'night' | 'sepia';
-export type ViewMode = 'continuous' | 'single';
-export type SidebarTab = 'thumbnails' | 'bookmarks' | 'search' | 'layers';
+export type ViewMode = 'continuous' | 'single' | 'horizontal' | 'spread';
+export type SidebarTab = 'thumbnails' | 'bookmarks' | 'quotes' | 'search' | 'layers';
 export type PageTemplateType = 'blank' | 'lined' | 'grid';
 export type PaperColorType = 'white' | 'cream' | 'night';
 export type PaperSizeType = 'match' | 'a4' | 'letter';
 export type InsertPosition = 'after' | 'before' | 'end';
 
-// Phase 2 & 3 Tooling
+// Phase 2, 3 & v2.4.0 Tooling
+export type StrokeToolType =
+  | 'pen'
+  | 'pencil'
+  | 'brush'
+  | 'marker'
+  | 'calligraphy'
+  | 'highlighter'
+  | 'neon'
+  | 'dashed';
+
 export type EditorTool =
   | 'read'
   | 'select'
-  | 'pen'
-  | 'calligraphy'
-  | 'highlighter'
+  | StrokeToolType
   | 'eraser'
   | 'laser'
   | 'text'
@@ -50,10 +58,11 @@ export interface BaseAnnotation {
 }
 
 export interface StrokeAnnotation extends BaseAnnotation {
-  type: 'pen' | 'calligraphy' | 'highlighter';
+  type: StrokeToolType;
   color: string;
   size: number; // relative base width in px at 595pt page width
   nibAngle?: number; // degrees for Arabic chiseled calligraphy nib (e.g. 52)
+  opacity?: number; // 0.1..1
   points: NormalizedPoint[];
 }
 
@@ -124,15 +133,60 @@ export interface SavedSignature {
   createdAt: number;
 }
 
+export interface SavedPenPreset {
+  id: string;
+  label: string;
+  tool: StrokeToolType;
+  color: string;
+  size: number;
+  opacity: number;
+  nibAngle?: number;
+}
+
 export interface ToolSettings {
   tool: EditorTool;
   color: string;
   size: number;
+  opacity: number;
   nibAngle: number;
   fontSize: number;
   fontFamily: ArabicFontFamily;
   palmRejection: boolean;
   pressureSensitivity: boolean;
+  savedPens?: SavedPenPreset[];
+}
+
+export interface QuoteItem {
+  id: string;
+  docId: string;
+  docName: string;
+  pageNumber: number;
+  text: string;
+  note?: string;
+  color: string;
+  createdAt: number;
+}
+
+export type WhiteboardBgStyle = 'paper' | 'cream' | 'dark' | 'green';
+export type WhiteboardPattern = 'lined' | 'grid' | 'dotted' | 'blank';
+
+export interface WhiteboardTextItem {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  fontSize: number;
+}
+
+export interface WhiteboardPage {
+  id: string;
+  title: string;
+  bgStyle: WhiteboardBgStyle;
+  pattern: WhiteboardPattern;
+  strokes: StrokeAnnotation[];
+  shapes: ShapeAnnotation[];
+  texts: WhiteboardTextItem[];
 }
 
 export interface StoredDocumentMeta {

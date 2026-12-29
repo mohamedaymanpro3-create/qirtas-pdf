@@ -1,7 +1,7 @@
 {
   "name": "qirtas-pdf",
   "private": true,
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "قِرْطَاس — تطبيق عربي مجاني لقراءة وكتابة وتحرير وتحويل ملفات PDF داخل الجهاز بدون إنترنت | إعداد: أ/ محمد أيمن",
   "author": "أ/ محمد أيمن",
   "type": "module",
@@ -20,6 +20,15 @@
       "output": "release",
       "buildResources": "build"
     },
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "description": "مستند PDF — قِرْطَاس PDF",
+        "role": "Viewer",
+        "icon": "build/icon.ico"
+      }
+    ],
     "files": [
       "dist/**/*",
       "!dist/downloads/**",

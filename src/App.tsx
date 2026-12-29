@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import { PDFDocument } from 'pdf-lib';
 import type {
   AppPreferences,
   BookmarkItem,
@@ -15,6 +16,7 @@ import type {
   PageTextData,
   PaperColorType,
   PaperSizeType,
+  QuoteItem,
   RedactAnnotation,
   SavedSignature,
   StoredDocumentMeta,
@@ -22,6 +24,7 @@ import type {
   TextAnnotation,
   ToastMessage,
   ToolSettings,
+  WhiteboardPage,
 } from './types';
 import {
   DEFAULT_PREFS,
@@ -32,14 +35,17 @@ import {
   loadBookmarks,
   loadDocumentBytes,
   loadPreferences,
+  loadQuotes,
   loadSignatures,
   loadWhiteboard,
+  loadWhiteboardPages,
   saveAnnotations,
   saveBookmarks,
   saveDocumentToStorage,
   savePreferences,
+  saveQuotes,
   saveSignatures,
-  saveWhiteboard,
+  saveWhiteboardPages,
   setLastOpenDocId,
   updateDocumentMeta,
 } from './utils/storage';
@@ -80,6 +86,8 @@ import { CoverHeaderModal } from './components/CoverHeaderModal';
 import { CompressModal } from './components/CompressModal';
 import { ConvertModal } from './components/ConvertModal';
 import { AdvancedModal, type AdvancedTab } from './components/AdvancedModal';
+import { AiAssistantModal } from './components/AiAssistantModal';
+import { ProToolsModal } from './components/ProToolsModal';
 import { ToastStack } from './components/Toast';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -91,6 +99,7 @@ const DEFAULT_TOOL_SETTINGS: ToolSettings = {
   tool: 'read',
   color: '#0f6b5d',
   size: 3.2,
+  opacity: 1,
   nibAngle: 52,
   fontSize: 16,
   fontFamily: 'IBM Plex Sans Arabic',
@@ -119,7 +128,8 @@ export function App() {
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [toolSettings, setToolSettings] = useState<ToolSettings>(DEFAULT_TOOL_SETTINGS);
   const [savedSignatures, setSavedSignatures] = useState<SavedSignature[]>([]);
-  const [whiteboardStrokes, setWhiteboardStrokes] = useState<StrokeAnnotation[]>([]);
+  const [whiteboardPages, setWhiteboardPages] = useState<WhiteboardPage[]>([]);
+  const [quotes, setQuotes] = useState<QuoteItem[]>([]);
 
   const [loadingText, setLoadingText] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -136,6 +146,8 @@ export function App() {
   const [showCompress, setShowCompress] = useState(false);
   const [showConvert, setShowConvert] = useState(false);
   const [advancedTab, setAdvancedTab] = useState<AdvancedTab | null>(null);
+  const [aiModal, setAiModal] = useState<{ pageNumber: number; selectedText?: string } | null>(null);
+  const [showProTools, setShowProTools] = useState(false);
   const [insertModal, setInsertModal] = useState<{
     mode: 'insert' | 'new-notebook';
     template: PageTemplateType;
@@ -180,19 +192,24 @@ export function App() {
 
   useEffect(() => {
     (async () => {
-      const [loadedPrefs, loadedDocs, loadedSigs] = await Promise.all([
+      const [loadedPrefs, loadedDocs, loadedSigs, loadedQuotes] = await Promise.all([
         loadPreferences(),
         listDocuments(),
         loadSignatures<SavedSignature>(),
+        loadQuotes<QuoteItem>(),
       ]);
       setPrefs(loadedPrefs);
       setDocs(loadedDocs);
       setSavedSignatures(loadedSigs);
+      setQuotes(loadedQuotes);
 
-      // فحص إن كان هناك ملف PDF قادم من واتساب أو مدير الملفات (Open With) على أندرويد
+      // فحص إن كان هناك ملف PDF قادم من النظام (أندرويد أو ويندوز عبر Open With)
       const openIncomingIfAny = async (): Promise<boolean> => {
-        const bridge = (window as unknown as { QirtasAndroid?: { hasNativePdfRenderer?: () => boolean } }).QirtasAndroid;
-        if (!bridge) return false;
+        const w = window as unknown as {
+          QirtasAndroid?: { hasNativePdfRenderer?: () => boolean };
+          QirtasDesktop?: boolean;
+        };
+        if (!w.QirtasAndroid && !w.QirtasDesktop) return false;
         try {
           const metaRes = await fetch('/__incoming_pdf/meta');
           if (!metaRes.ok) return false;
@@ -341,16 +358,31 @@ export function App() {
         setAnnHistory({ past: [], future: [] });
         if (resetUndo) setUndoBytes(null);
 
-        const [loadedBookmarks, loadedOutline, loadedAnns, loadedWb] = await Promise.all([
+        const [loadedBookmarks, loadedOutline, loadedAnns, loadedWbPages, legacyWb] = await Promise.all([
           loadBookmarks(updatedMeta.id),
           extractPdfOutline(doc),
           loadAnnotations<PageAnnotation>(updatedMeta.id),
+          loadWhiteboardPages<WhiteboardPage>(updatedMeta.id),
           loadWhiteboard<StrokeAnnotation>(updatedMeta.id),
         ]);
         setBookmarks(loadedBookmarks);
         setOutline(loadedOutline);
         setAnnotations(loadedAnns);
-        setWhiteboardStrokes(loadedWb);
+        if (loadedWbPages.length > 0) {
+          setWhiteboardPages(loadedWbPages);
+        } else {
+          setWhiteboardPages([
+            {
+              id: `wbp-initial-${updatedMeta.id}`,
+              title: 'لوحة 1',
+              bgStyle: 'paper',
+              pattern: 'lined',
+              strokes: legacyWb || [],
+              shapes: [],
+              texts: [],
+            },
+          ]);
+        }
         setLastOpenDocId(updatedMeta.id);
 
         setPagesText([]);
@@ -648,6 +680,63 @@ export function App() {
     await applyBytesMutation(out, 'تم تطبيق الحجب النهائي وحذف النص الأصلي من الصفحات المحجوبة.');
   }, [activeBytes, annotations, commitAnnotations, applyBytesMutation]);
 
+  const handleAddQuote = useCallback(
+    (pageNumber: number, text: string, note: string, color: string) => {
+      if (!activeMeta) return;
+      const item: QuoteItem = {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        docId: activeMeta.id,
+        docName: activeMeta.name,
+        pageNumber,
+        text,
+        note: note || undefined,
+        color,
+        createdAt: Date.now(),
+      };
+      setQuotes((prev) => {
+        const next = [item, ...prev];
+        saveQuotes(next).catch(() => {});
+        return next;
+      });
+      pushToast('تم حفظ الاقتباس بنجاح.', 'success');
+    },
+    [activeMeta, pushToast],
+  );
+
+  const handleDeleteQuote = useCallback((id: string) => {
+    setQuotes((prev) => {
+      const next = prev.filter((q) => q.id !== id);
+      saveQuotes(next).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleInsertBoardAsPage = useCallback(
+    async (dataUrl: string) => {
+      if (!activeBytes || !activeMeta) return;
+      setLoadingText('جارٍ إدراج السبورة كصفحة داخل PDF…');
+      try {
+        const doc = await PDFDocument.load(activeBytes, { ignoreEncryption: true });
+        const resp = await fetch(dataUrl);
+        const imgBytes = new Uint8Array(await resp.arrayBuffer());
+        const png = await doc.embedPng(imgBytes);
+        const insertAt = Math.min(doc.getPageCount(), Math.max(1, activeMeta.lastPage || 1));
+        const page = doc.insertPage(insertAt, [595.28, 841.89]);
+        const scale = Math.min(595.28 / png.width, 841.89 / png.height);
+        const dw = png.width * scale;
+        const dh = png.height * scale;
+        page.drawImage(png, { x: (595.28 - dw) / 2, y: (841.89 - dh) / 2, width: dw, height: dh });
+        const out = await doc.save();
+        await applyBytesMutation(out, `تم إدراج السبورة كصفحة رقم ${insertAt + 1}.`, insertAt + 1);
+      } catch {
+        pushToast('تعذّر إدراج السبورة كصفحة.', 'error');
+      } finally {
+        setLoadingText(null);
+      }
+    },
+    [activeBytes, activeMeta, applyBytesMutation, pushToast],
+  );
+
   const handleBackHome = useCallback(async () => {
     setActiveMeta(null);
     setActiveBytes(null);
@@ -669,7 +758,8 @@ export function App() {
           bookmarks={bookmarks}
           prefs={prefs}
           annotations={annotations}
-          whiteboardStrokes={whiteboardStrokes}
+          whiteboardPages={whiteboardPages}
+          quotes={quotes.filter((q) => q.docId === activeMeta.id)}
           toolSettings={toolSettings}
           selectedAnnotationId={selectedAnnId}
           canUndoPage={Boolean(undoBytes)}
@@ -691,10 +781,13 @@ export function App() {
           onUpdateAnnotation={handleUpdateAnnotation}
           onDeleteAnnotation={handleDeleteAnnotation}
           onReorderAnnotationLayer={handleReorderAnnotationLayer}
-          onChangeWhiteboard={(next) => {
-            setWhiteboardStrokes(next);
-            saveWhiteboard(activeMeta.id, next).catch(() => {});
+          onChangeWhiteboardPages={(next) => {
+            setWhiteboardPages(next);
+            saveWhiteboardPages(activeMeta.id, next).catch(() => {});
           }}
+          onInsertBoardAsPage={handleInsertBoardAsPage}
+          onAddQuote={handleAddQuote}
+          onDeleteQuote={handleDeleteQuote}
           onInsertImageFile={handleInsertImageFile}
           onRequestLinkUrl={handleRequestLinkUrl}
           onAddBookmark={handleAddBookmark}
@@ -729,6 +822,8 @@ export function App() {
           onOpenCompress={() => setShowCompress(true)}
           onOpenConvert={() => setShowConvert(true)}
           onOpenAdvanced={(tab) => setAdvancedTab(tab)}
+          onOpenAi={(pageNumber, selectedText) => setAiModal({ pageNumber, selectedText })}
+          onOpenProTools={() => setShowProTools(true)}
           onOpenAbout={() => setShowAbout(true)}
         />
       ) : (
@@ -973,6 +1068,35 @@ export function App() {
           }}
           onSuccess={(msg) => pushToast(msg, 'success')}
           onError={(msg) => pushToast(msg, 'error')}
+        />
+      )}
+
+      {aiModal && activeMeta && (
+        <AiAssistantModal
+          pageNumber={aiModal.pageNumber}
+          pageText={
+            aiModal.selectedText?.trim() ||
+            pagesText.find((p) => p.pageNumber === aiModal.pageNumber)?.rawText ||
+            ''
+          }
+          onClose={() => setAiModal(null)}
+          onSaveAsQuote={(text, note) => handleAddQuote(aiModal.pageNumber, text, note, '#0f6b5d')}
+        />
+      )}
+
+      {showProTools && (
+        <ProToolsModal
+          onClose={() => setShowProTools(false)}
+          onStartPresentation={() => {
+            setToolSettings((prev) => ({ ...prev, tool: 'laser' }));
+            updatePrefs({ viewMode: 'single' });
+            try {
+              document.documentElement.requestFullscreen?.();
+            } catch {
+              // ignore
+            }
+            pushToast('تم تفعيل وضع العرض مع مؤشر الليزر. اضغط Esc للخروج.', 'info');
+          }}
         />
       )}
 

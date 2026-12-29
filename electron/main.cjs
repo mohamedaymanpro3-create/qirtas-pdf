@@ -27,6 +27,36 @@ const MIME = {
 
 let server = null;
 let mainWindow = null;
+let pendingPdfPath = null;
+
+function extractPdfPathFromArgv(argv) {
+  if (!Array.isArray(argv)) return null;
+  for (let i = 1; i < argv.length; i++) {
+    const arg = String(argv[i] || '').replace(/^"+|"+$/g, '');
+    if (!arg || arg.startsWith('--')) continue;
+    if (arg.toLowerCase().endsWith('.pdf') && fs.existsSync(arg)) {
+      return arg;
+    }
+  }
+  return null;
+}
+
+function notifyRendererOfIncomingPdf() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    mainWindow.webContents
+      .executeJavaScript('window.__qirtasOpenIncomingPdf && window.__qirtasOpenIncomingPdf();')
+      .catch(() => {});
+  }
+}
+
+function setIncomingPdfPath(filePath) {
+  if (filePath && fs.existsSync(filePath)) {
+    pendingPdfPath = filePath;
+    notifyRendererOfIncomingPdf();
+  }
+}
 
 function startLocalServer(distDir) {
   return new Promise((resolve, reject) => {
@@ -34,6 +64,37 @@ function startLocalServer(distDir) {
       try {
         const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
         let pathname = decodeURIComponent(reqUrl.pathname);
+
+        // API لفتح ملفات PDF القادمة من النظام (Windows Open With / Default PDF Reader)
+        if (pathname === '/__incoming_pdf/meta') {
+          if (pendingPdfPath && fs.existsSync(pendingPdfPath)) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ hasFile: true, name: path.basename(pendingPdfPath) }));
+          } else {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ hasFile: false }));
+          }
+          return;
+        }
+
+        if (pathname === '/__incoming_pdf/data') {
+          if (pendingPdfPath && fs.existsSync(pendingPdfPath)) {
+            const target = pendingPdfPath;
+            pendingPdfPath = null;
+            const buf = fs.readFileSync(target);
+            res.writeHead(200, {
+              'Content-Type': 'application/pdf',
+              'Content-Length': buf.length,
+              'Cache-Control': 'no-store',
+            });
+            res.end(buf);
+          } else {
+            res.writeHead(404);
+            res.end('No incoming PDF');
+          }
+          return;
+        }
+
         if (pathname === '/') pathname = '/index.html';
 
         const safePath = path.normalize(path.join(distDir, pathname));
@@ -94,6 +155,10 @@ async function createWindow() {
     },
   });
 
+  mainWindow.webContents.on('dom-ready', () => {
+    mainWindow.webContents.executeJavaScript('window.QirtasDesktop = true;').catch(() => {});
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (!url.startsWith(`http://127.0.0.1:${started.port}`)) {
       shell.openExternal(url);
@@ -109,7 +174,31 @@ async function createWindow() {
   });
 }
 
-app.whenReady().then(createWindow);
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  pendingPdfPath = extractPdfPathFromArgv(process.argv);
+
+  app.on('second-instance', (_event, commandLine) => {
+    const incoming = extractPdfPathFromArgv(commandLine);
+    if (incoming) {
+      setIncomingPdfPath(incoming);
+    } else if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    if (filePath && filePath.toLowerCase().endsWith('.pdf')) {
+      setIncomingPdfPath(filePath);
+    }
+  });
+
+  app.whenReady().then(createWindow);
+}
 
 app.on('window-all-closed', () => {
   if (server) {

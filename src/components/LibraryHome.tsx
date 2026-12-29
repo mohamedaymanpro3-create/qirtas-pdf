@@ -321,7 +321,7 @@ export const LibraryHome: React.FC<LibraryHomeProps> = ({
             color: 'var(--text-secondary)',
           }}
         >
-          <span>قِرْطَاس v2.3.0 — يعمل محليًا 100% بدون إنترنت</span>
+          <span>قِرْطَاس v2.4.0 — يعمل محليًا 100% بدون إنترنت</span>
           <span>إعداد: أ/ محمد أيمن</span>
         </footer>
       </main>

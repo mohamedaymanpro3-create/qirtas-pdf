@@ -173,3 +173,63 @@ export async function saveWhiteboard<T>(docId: string, items: T[]): Promise<void
   await set(`${WHITEBOARD_PREFIX}${docId}`, items);
 }
 
+const WHITEBOARD_PAGES_PREFIX = 'qirtas:wb_pages:';
+const QUOTES_KEY = 'qirtas:quotes';
+const SAVED_PENS_KEY = 'qirtas:saved_pens';
+const AI_KEY_STORAGE = 'qirtas:gemini_api_key';
+
+export async function loadWhiteboardPages<T>(docId: string): Promise<T[]> {
+  try {
+    const items = await get<T[]>(`${WHITEBOARD_PAGES_PREFIX}${docId}`);
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveWhiteboardPages<T>(docId: string, items: T[]): Promise<void> {
+  await set(`${WHITEBOARD_PAGES_PREFIX}${docId}`, items);
+}
+
+export async function loadQuotes<T>(): Promise<T[]> {
+  try {
+    const items = await get<T[]>(QUOTES_KEY);
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveQuotes<T>(items: T[]): Promise<void> {
+  await set(QUOTES_KEY, items);
+}
+
+export async function loadSavedPens<T>(): Promise<T[]> {
+  try {
+    const items = await get<T[]>(SAVED_PENS_KEY);
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveSavedPens<T>(items: T[]): Promise<void> {
+  await set(SAVED_PENS_KEY, items);
+}
+
+export function loadAiApiKey(): string {
+  try {
+    return localStorage.getItem(AI_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveAiApiKey(key: string): void {
+  try {
+    if (key.trim()) localStorage.setItem(AI_KEY_STORAGE, key.trim());
+    else localStorage.removeItem(AI_KEY_STORAGE);
+  } catch {
+    // ignore
+  }
+}
