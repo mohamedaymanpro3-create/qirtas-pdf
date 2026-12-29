@@ -212,13 +212,16 @@ export function App() {
       setSavedSignatures(loadedSigs);
       setQuotes(loadedQuotes);
 
-      // فحص إن كان هناك ملف PDF قادم من النظام (أندرويد أو ويندوز عبر Open With)
+      let incomingInFlight = false;
+      // فحص إن كان هناك ملف PDF قادم من النظام (أندرويد أو ويندوز عبر Open With / Double Click)
       const openIncomingIfAny = async (): Promise<boolean> => {
+        if (incomingInFlight) return false;
         const w = window as unknown as {
           QirtasAndroid?: { hasNativePdfRenderer?: () => boolean };
-          QirtasDesktop?: boolean;
+          QirtasDesktop?: { isDesktop?: boolean; onOpenPdf?: (cb: () => void) => () => void } | boolean;
         };
         if (!w.QirtasAndroid && !w.QirtasDesktop) return false;
+        incomingInFlight = true;
         try {
           const metaRes = await fetch('/__incoming_pdf/meta');
           if (!metaRes.ok) return false;
@@ -232,12 +235,23 @@ export function App() {
           return true;
         } catch {
           return false;
+        } finally {
+          incomingInFlight = false;
         }
       };
 
       (window as unknown as { __qirtasOpenIncomingPdf?: () => void }).__qirtasOpenIncomingPdf = () => {
         openIncomingIfAny().catch(() => {});
       };
+
+      const desktopObj = (window as unknown as {
+        QirtasDesktop?: { onOpenPdf?: (cb: () => void) => () => void };
+      }).QirtasDesktop;
+      if (desktopObj && typeof desktopObj === 'object' && desktopObj.onOpenPdf) {
+        desktopObj.onOpenPdf(() => {
+          openIncomingIfAny().catch(() => {});
+        });
+      }
 
       const openedIncoming = await openIncomingIfAny();
       if (openedIncoming) return;
