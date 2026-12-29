@@ -1,5 +1,5 @@
 const electron = require('electron');
-const { app, BrowserWindow, shell } = electron;
+const { app, BrowserWindow, shell, ipcMain } = electron;
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -249,6 +249,23 @@ if (app && typeof app.requestSingleInstanceLock === 'function') {
     app.quit();
   } else {
     pendingPdfPath = extractPdfPathFromArgv(process.argv);
+
+    if (ipcMain && typeof ipcMain.handle === 'function') {
+      ipcMain.handle('qirtas:read-incoming-pdf', () => {
+        if (pendingPdfPath && fs.existsSync(pendingPdfPath)) {
+          const target = pendingPdfPath;
+          pendingPdfPath = null;
+          const buf = fs.readFileSync(target);
+          return {
+            hasFile: true,
+            name: path.basename(target),
+            path: target,
+            bytes: new Uint8Array(buf),
+          };
+        }
+        return { hasFile: false };
+      });
+    }
 
     app.on('second-instance', (_event, commandLine) => {
       const incoming = extractPdfPathFromArgv(commandLine);

@@ -15,13 +15,21 @@ import '@fontsource/tajawal/700.css';
 import './index.css';
 import App from './App.tsx';
 
-// تسجيل Service Worker للعمل دون إنترنت وتثبيت PWA
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
-      // ignore registration error in dev/restricted environments
+// تسجيل Service Worker للويب فقط (في تطبيقات سطح المكتب والأندرويد الملفات محلية ولا نحتاج Service Worker)
+if ('serviceWorker' in navigator) {
+  const w = window as unknown as { QirtasDesktop?: unknown; QirtasAndroid?: unknown };
+  if (w.QirtasDesktop || w.QirtasAndroid) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+  } else if (import.meta.env.PROD) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        // ignore registration error in dev/restricted environments
+      });
     });
-  });
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

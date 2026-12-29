@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qirtas-pdf-v2.6.1';
+const CACHE_NAME = 'qirtas-pdf-v2.6.3';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -39,6 +39,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/__') || url.pathname.startsWith('/downloads/')) return;
 
   // استراتيجية التنقل: الشبكة أولاً مع الرجوع الفوري لـ index.html عند انقطاع الإنترنت
   if (request.mode === 'navigate') {

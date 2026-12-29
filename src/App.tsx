@@ -218,16 +218,29 @@ export function App() {
         if (incomingInFlight) return false;
         const w = window as unknown as {
           QirtasAndroid?: { hasNativePdfRenderer?: () => boolean };
-          QirtasDesktop?: { isDesktop?: boolean; onOpenPdf?: (cb: () => void) => () => void } | boolean;
+          QirtasDesktop?: {
+            isDesktop?: boolean;
+            readIncomingPdf?: () => Promise<{ hasFile?: boolean; name?: string; bytes?: Uint8Array }>;
+            onOpenPdf?: (cb: () => void) => () => void;
+          } | boolean;
         };
         if (!w.QirtasAndroid && !w.QirtasDesktop) return false;
         incomingInFlight = true;
         try {
-          const metaRes = await fetch('/__incoming_pdf/meta');
+          if (w.QirtasDesktop && typeof w.QirtasDesktop === 'object' && w.QirtasDesktop.readIncomingPdf) {
+            const ipcRes = await w.QirtasDesktop.readIncomingPdf();
+            if (ipcRes?.hasFile && ipcRes.bytes) {
+              const bytes = ipcRes.bytes instanceof Uint8Array ? ipcRes.bytes : new Uint8Array(ipcRes.bytes);
+              await persistNewDocument(ipcRes.name || 'ملف مستورد.pdf', bytes);
+              pushToast(`تم فتح «${ipcRes.name || 'ملف مستورد.pdf'}» وحفظه محليًا.`, 'success');
+              return true;
+            }
+          }
+          const metaRes = await fetch('/__incoming_pdf/meta', { cache: 'no-store' });
           if (!metaRes.ok) return false;
           const info = (await metaRes.json()) as { hasFile?: boolean; name?: string };
           if (!info.hasFile) return false;
-          const dataRes = await fetch('/__incoming_pdf/data');
+          const dataRes = await fetch('/__incoming_pdf/data', { cache: 'no-store' });
           if (!dataRes.ok) return false;
           const bytes = new Uint8Array(await dataRes.arrayBuffer());
           await persistNewDocument(info.name || 'ملف مستورد.pdf', bytes);
