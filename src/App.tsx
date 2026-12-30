@@ -169,6 +169,7 @@ export function App() {
   const [advancedTab, setAdvancedTab] = useState<AdvancedTab | null>(null);
   const [aiModal, setAiModal] = useState<{ pageNumber: number; selectedText?: string } | null>(null);
   const [showProTools, setShowProTools] = useState(false);
+  const [proToolsMinimized, setProToolsMinimized] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [insertModal, setInsertModal] = useState<{
     mode: 'insert' | 'new-notebook';
@@ -1051,7 +1052,10 @@ export function App() {
           onOpenConvert={() => setShowConvert(true)}
           onOpenAdvanced={(tab) => setAdvancedTab(tab)}
           onOpenAi={(pageNumber, selectedText) => setAiModal({ pageNumber, selectedText })}
-          onOpenProTools={() => setShowProTools(true)}
+          onOpenProTools={() => {
+            setProToolsMinimized(false);
+            setShowProTools(true);
+          }}
           onOpenScanner={() => setShowScanner(true)}
           onOpenAbout={() => setShowAbout(true)}
         />
@@ -1318,7 +1322,13 @@ export function App() {
 
       {showProTools && (
         <ProToolsModal
-          onClose={() => setShowProTools(false)}
+          minimized={proToolsMinimized}
+          onMinimize={() => setProToolsMinimized(true)}
+          onRestore={() => setProToolsMinimized(false)}
+          onClose={() => {
+            setProToolsMinimized(false);
+            setShowProTools(false);
+          }}
           onStartPresentation={() => {
             setToolSettings((prev) => ({ ...prev, tool: 'laser' }));
             updatePrefs({ viewMode: 'single' });

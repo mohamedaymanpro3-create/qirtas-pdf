@@ -17,14 +17,14 @@
 ━━━━━━━━━━━━━━━━━━━━
 🔗 روابط التحميل المباشرة:
 
-📲 للأندرويد (ملف APK v2.6.5 — الحجم 4 ميجا):
-https://qirtas-pdf-470999056270.europe-west3.run.app/downloads/qirtas-pdf-v2.6.5.apk
+📲 للأندرويد (ملف APK v2.6.6 — الحجم 4 ميجا):
+https://qirtas-pdf-470999056270.europe-west3.run.app/downloads/qirtas-pdf-v2.6.6.apk
 
 💻 للكمبيوتر (نسخة التثبيت الرسمية Windows 10 / 11):
-https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.5-windows/Qirtas-PDF-Setup-2.6.5.exe
+https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.6-windows/Qirtas-PDF-Setup-2.6.6.exe
 
 💼 للكمبيوتر (نسخة محمولة تعمل بدون تثبيت):
-https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.5-windows/Qirtas-PDF-Portable-2.6.5.exe
+https://github.com/mohamedaymanpro3-create/qirtas-pdf/releases/download/v2.6.6-windows/Qirtas-PDF-Portable-2.6.6.exe
 
 🌐 للتشغيل المباشر على الويب (بدون تحميل — مناسب للآيفون وأي متصفح):
 https://qirtas-pdf-470999056270.europe-west3.run.app

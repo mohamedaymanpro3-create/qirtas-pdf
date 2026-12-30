@@ -51,8 +51,8 @@ jobs:
       - name: Publish GitHub Release with EXE downloads
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.6.5-windows
-          name: قِرْطَاس PDF v2.6.5 — استوديو الفيديو والكاميرا + تثبيت حجم القلم + تحسين شريط الهاتف (EXE)
+          tag_name: v2.6.6-windows
+          name: قِرْطَاس PDF v2.6.6 — إصلاح قوائم الهاتف + استوديو التسجيل المستمر والعزل الحقيقي (EXE)
           body: |
             تطبيق **قِرْطَاس PDF** العربي للكمبيوتر (Windows 10 / 11) — يعمل محليًا 100% بدون إنترنت.
 

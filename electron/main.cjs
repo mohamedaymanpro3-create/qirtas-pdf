@@ -29,6 +29,7 @@ const MIME = {
 let server = null;
 let mainWindow = null;
 let pendingPdfPath = null;
+let preferredCaptureSourceId = null;
 
 /**
  * استخراج مسار ملف PDF من وسائط التشغيل (process.argv / commandLine)
@@ -218,9 +219,13 @@ async function createWindow() {
       session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
         try {
           const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
-          const qirtasWin = sources.find((s) => s.name && s.name.includes('قِرْطَاس')) || sources.find((s) => s.id.startsWith('screen:')) || sources[0];
-          if (qirtasWin) {
-            callback({ video: qirtasWin, audio: 'loopback' });
+          const picked =
+            (preferredCaptureSourceId && sources.find((s) => s.id === preferredCaptureSourceId)) ||
+            sources.find((s) => s.name && s.name.includes('قِرْطَاس')) ||
+            sources.find((s) => s.id.startsWith('screen:')) ||
+            sources[0];
+          if (picked) {
+            callback({ video: picked, audio: 'loopback' });
           } else {
             callback({});
           }
@@ -293,6 +298,57 @@ if (app && typeof app.requestSingleInstanceLock === 'function') {
           };
         }
         return { hasFile: false };
+      });
+
+      const getRecordingsDir = () => {
+        let base;
+        try {
+          base = app.getPath('videos');
+        } catch {
+          base = app.getPath('documents');
+        }
+        const dir = path.join(base, 'قِرْطَاس - التسجيلات');
+        fs.mkdirSync(dir, { recursive: true });
+        return dir;
+      };
+
+      ipcMain.handle('qirtas:get-capture-sources', async () => {
+        if (!desktopCapturer) return [];
+        const sources = await desktopCapturer.getSources({
+          types: ['window', 'screen'],
+          thumbnailSize: { width: 200, height: 112 },
+        });
+        return sources.map((s) => ({
+          id: s.id,
+          name: s.name,
+          kind: s.id.startsWith('screen:') ? 'screen' : 'window',
+        }));
+      });
+
+      ipcMain.handle('qirtas:set-capture-source', (_e, sourceId) => {
+        preferredCaptureSourceId = sourceId || null;
+        return true;
+      });
+
+      ipcMain.handle('qirtas:get-recordings-dir', () => getRecordingsDir());
+
+      ipcMain.handle('qirtas:save-recording', (_e, payload) => {
+        const dir = getRecordingsDir();
+        const safeName = String((payload && payload.name) || `qirtas-${Date.now()}.webm`).replace(/[<>:"/\\|?*]/g, '-');
+        const filePath = path.join(dir, safeName);
+        const bytes = payload && payload.bytes ? Buffer.from(payload.bytes) : Buffer.alloc(0);
+        fs.writeFileSync(filePath, bytes);
+        return { ok: true, filePath, dirPath: dir };
+      });
+
+      ipcMain.handle('qirtas:open-recordings-folder', (_e, filePath) => {
+        const dir = getRecordingsDir();
+        if (filePath && fs.existsSync(filePath)) {
+          shell.showItemInFolder(filePath);
+        } else {
+          shell.openPath(dir);
+        }
+        return true;
       });
     }
 

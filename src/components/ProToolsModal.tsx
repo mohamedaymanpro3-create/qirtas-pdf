@@ -16,6 +16,11 @@ import {
   Image as ImageIcon,
   Monitor,
   RefreshCw,
+  Minimize2,
+  Maximize2,
+  Pause,
+  Play,
+  FolderOpen,
 } from 'lucide-react';
 import {
   deleteRecording,
@@ -27,15 +32,43 @@ import {
 import { formatBytes, formatRelativeDate } from '../utils/arabicSearch';
 
 interface ProToolsModalProps {
+  minimized: boolean;
+  onMinimize: () => void;
+  onRestore: () => void;
   onClose: () => void;
   onStartPresentation: () => void;
 }
 
 type RecordMode = 'screen' | 'camera';
-type BgMode = 'none' | 'blur' | 'chalkboard' | 'studio' | 'warm' | 'green' | 'custom';
+type BgMode =
+  | 'none'
+  | 'blur'
+  | 'chalkboard'
+  | 'studio'
+  | 'warm'
+  | 'minimal-light'
+  | 'night-sky'
+  | 'quran-wood'
+  | 'green'
+  | 'custom';
 type PipPos = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
 type PipShape = 'circle' | 'rounded';
-type QualityPreset = '720p' | '1080p';
+type QualityTier = 'compact' | 'balanced' | 'hd' | 'ultra';
+
+interface CaptureSourceItem {
+  id: string;
+  name: string;
+  kind: 'window' | 'screen';
+}
+
+interface DesktopBridge {
+  isDesktop?: boolean;
+  getCaptureSources?: () => Promise<CaptureSourceItem[]>;
+  setCaptureSource?: (sourceId: string) => Promise<boolean>;
+  getRecordingsDir?: () => Promise<string>;
+  saveRecording?: (name: string, bytes: Uint8Array) => Promise<{ ok: boolean; filePath: string; dirPath: string }>;
+  openRecordingsFolder?: (filePath?: string) => Promise<boolean>;
+}
 
 const SHORTCUTS = [
   { key: 'Ctrl + F', desc: 'البحث الذكي داخل الملف' },
@@ -55,22 +88,72 @@ const BG_LABELS: Record<BgMode, string> = {
   blur: 'عزل وضبابية',
   chalkboard: 'سبورة خضراء',
   studio: 'استوديو أزرق',
-  warm: 'خلفية دافئة',
+  warm: 'مكتب دافئ',
+  'minimal-light': 'أبيض احترافي',
+  'night-sky': 'ليلي هادئ',
+  'quran-wood': 'خشبي كلاسيكي',
   green: 'كروما خضراء',
   custom: 'صورة مخصصة',
 };
 
+const QUALITY_TIERS: Record<
+  QualityTier,
+  { label: string; w: number; h: number; mbps: number; fps: 24 | 30 | 60; approxPerMin: string }
+> = {
+  compact: {
+    label: 'حجم صغير جدًا (480p — مناسب للواتساب)',
+    w: 854,
+    h: 480,
+    mbps: 0.7,
+    fps: 24,
+    approxPerMin: '~5 ميجا / دقيقة',
+  },
+  balanced: {
+    label: 'حجم اقتصادي متوازن (720p HD)',
+    w: 1280,
+    h: 720,
+    mbps: 1.5,
+    fps: 30,
+    approxPerMin: '~11 ميجا / دقيقة',
+  },
+  hd: {
+    label: 'جودة عالية (1080p Full HD)',
+    w: 1920,
+    h: 1080,
+    mbps: 3.5,
+    fps: 30,
+    approxPerMin: '~26 ميجا / دقيقة',
+  },
+  ultra: {
+    label: 'جودة فائقة (1080p 60FPS)',
+    w: 1920,
+    h: 1080,
+    mbps: 7,
+    fps: 60,
+    approxPerMin: '~52 ميجا / دقيقة',
+  },
+};
+
 export const ProToolsModal: React.FC<ProToolsModalProps> = ({
+  minimized,
+  onMinimize,
+  onRestore,
   onClose,
   onStartPresentation,
 }) => {
   const [recording, setRecording] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordError, setRecordError] = useState('');
+  const [lastSavedPath, setLastSavedPath] = useState('');
+  const [recordingsDir, setRecordingsDir] = useState('');
   const [savedRecordings, setSavedRecordings] = useState<SavedRecordingMeta[]>([]);
+  const [previewVideoUrl, setPreviewVideoUrl] = useState<string>('');
 
-  // وضع التسجيل والكاميرا والمايك
+  // وضع التسجيل ومصادر الشاشة
   const [recordMode, setRecordMode] = useState<RecordMode>('screen');
+  const [captureSources, setCaptureSources] = useState<CaptureSourceItem[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>('');
   const [camEnabled, setCamEnabled] = useState(true);
   const [micEnabled, setMicEnabled] = useState(true);
   const [systemAudio, setSystemAudio] = useState(true);
@@ -82,7 +165,7 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
 
   // إعدادات الكاميرا والخلفية وتحسين الصورة
   const [bgMode, setBgMode] = useState<BgMode>('none');
-  const [bgSensitivity, setBgSensitivity] = useState(34);
+  const [bgBlurAmount, setBgBlurAmount] = useState(14);
   const [customBgUrl, setCustomBgUrl] = useState<string>('');
   const [mirrorCam, setMirrorCam] = useState(true);
   const [pipPos, setPipPos] = useState<PipPos>('bottom-left');
@@ -91,17 +174,15 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
   const [brightness, setBrightness] = useState(105);
   const [contrast, setContrast] = useState(105);
   const [saturation, setSaturation] = useState(105);
+  const [aiSegReady, setAiSegReady] = useState(false);
 
-  // إعدادات الصوت والجودة
+  // إعدادات الصوت والجودة والحجم
   const [micGain, setMicGain] = useState(1.2);
   const [noiseSuppression, setNoiseSuppression] = useState(true);
   const [echoCancellation, setEchoCancellation] = useState(true);
   const [autoGainControl, setAutoGainControl] = useState(true);
   const [micLevel, setMicLevel] = useState(0);
-  const [quality, setQuality] = useState<QualityPreset>('1080p');
-  const [fps, setFps] = useState<30 | 60>(30);
-  const [bitrateMbps, setBitrateMbps] = useState<number>(5);
-  const [hasBgRef, setHasBgRef] = useState(false);
+  const [qualityTier, setQualityTier] = useState<QualityTier>('balanced');
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
@@ -110,22 +191,23 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const elapsedRef = useRef(0);
+  const pausedRef = useRef(false);
+  pausedRef.current = paused;
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const camVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
-  const bgRefPixelsRef = useRef<Uint8ClampedArray | null>(null);
-  const bgRefSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const customBgImgRef = useRef<HTMLImageElement | null>(null);
-  const offscreenCamRef = useRef<HTMLCanvasElement | null>(null);
+  const segMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const personCutCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const segBusyRef = useRef(false);
   const animRef = useRef<number>(0);
 
-  // إعدادات متغيرة يقرأها حلقة الرسم في كل إطار
   const liveCfgRef = useRef({
     recordMode,
     camEnabled,
     bgMode,
-    bgSensitivity,
+    bgBlurAmount,
     mirrorCam,
     pipPos,
     pipShape,
@@ -138,7 +220,7 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
     recordMode,
     camEnabled,
     bgMode,
-    bgSensitivity,
+    bgBlurAmount,
     mirrorCam,
     pipPos,
     pipShape,
@@ -147,6 +229,9 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
     contrast,
     saturation,
   };
+
+  const desktopBridge = (window as unknown as { QirtasDesktop?: DesktopBridge }).QirtasDesktop;
+  const isDesktop = Boolean(desktopBridge?.isDesktop);
 
   const canDisplayCapture =
     typeof navigator !== 'undefined' &&
@@ -173,9 +258,28 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
     }
   };
 
+  const refreshCaptureSources = async () => {
+    if (!desktopBridge?.getCaptureSources) return;
+    try {
+      const sources = await desktopBridge.getCaptureSources();
+      setCaptureSources(sources);
+      if (!selectedSourceId && sources.length > 0) {
+        const qirtasWin = sources.find((s) => s.name.includes('قِرْطَاس')) || sources[0];
+        setSelectedSourceId(qirtasWin.id);
+        await desktopBridge.setCaptureSource?.(qirtasWin.id);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     listRecordings().then(setSavedRecordings).catch(() => {});
     refreshDevices();
+    refreshCaptureSources();
+    if (desktopBridge?.getRecordingsDir) {
+      desktopBridge.getRecordingsDir().then(setRecordingsDir).catch(() => {});
+    }
   }, []);
 
   useEffect(() => {
@@ -189,6 +293,88 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
     };
     img.src = customBgUrl;
   }, [customBgUrl]);
+
+  // تهيئة العزل الذكي الحقيقي بالذكاء الاصطناعي (MediaPipe SelfieSegmentation محليًا بدون إنترنت)
+  useEffect(() => {
+    if (!camEnabled || bgMode === 'none') return;
+    let cancelled = false;
+    type SegInstance = {
+      setOptions: (opts: { modelSelection: number }) => void;
+      onResults: (cb: (res: { segmentationMask?: CanvasImageSource }) => void) => void;
+      send: (input: { image: HTMLVideoElement }) => Promise<void>;
+      close: () => Promise<void>;
+    };
+    type SegCtor = new (cfg: { locateFile: (file: string) => string }) => SegInstance;
+    let seg: SegInstance | null = null;
+    let timer = 0;
+
+    const loadScript = (): Promise<SegCtor | null> =>
+      new Promise((resolve) => {
+        const w = window as unknown as { SelfieSegmentation?: SegCtor };
+        if (w.SelfieSegmentation) return resolve(w.SelfieSegmentation);
+        const existing = document.querySelector('script[data-qirtas-mediapipe]') as HTMLScriptElement | null;
+        if (existing) {
+          existing.addEventListener('load', () => resolve((window as unknown as { SelfieSegmentation?: SegCtor }).SelfieSegmentation || null));
+          return;
+        }
+        const s = document.createElement('script');
+        s.src = '/mediapipe/selfie_segmentation/selfie_segmentation.js';
+        s.async = true;
+        s.setAttribute('data-qirtas-mediapipe', '1');
+        s.onload = () => resolve((window as unknown as { SelfieSegmentation?: SegCtor }).SelfieSegmentation || null);
+        s.onerror = () => resolve(null);
+        document.head.appendChild(s);
+      });
+
+    (async () => {
+      const Ctor = await loadScript();
+      if (cancelled || !Ctor) return;
+      try {
+        seg = new Ctor({
+          locateFile: (file) => `/mediapipe/selfie_segmentation/${file}`,
+        });
+        seg.setOptions({ modelSelection: 1 });
+        seg.onResults((results) => {
+          if (cancelled || !results.segmentationMask) return;
+          const maskImg = results.segmentationMask;
+          if (!segMaskCanvasRef.current) segMaskCanvasRef.current = document.createElement('canvas');
+          const mc = segMaskCanvasRef.current;
+          if (mc.width !== 320 || mc.height !== 180) {
+            mc.width = 320;
+            mc.height = 180;
+          }
+          const mctx = mc.getContext('2d');
+          if (mctx) {
+            mctx.clearRect(0, 0, mc.width, mc.height);
+            mctx.drawImage(maskImg, 0, 0, mc.width, mc.height);
+            setAiSegReady(true);
+          }
+        });
+
+        timer = window.setInterval(async () => {
+          if (cancelled || !seg || segBusyRef.current) return;
+          const vid = camVideoRef.current;
+          if (!vid || vid.readyState < 2) return;
+          segBusyRef.current = true;
+          try {
+            await seg.send({ image: vid });
+          } catch {
+            // ignore frame error
+          } finally {
+            segBusyRef.current = false;
+          }
+        }, 55);
+      } catch {
+        // fallback if WASM blocked
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (timer) window.clearInterval(timer);
+      seg?.close().catch(() => {});
+    };
+  }, [camEnabled, bgMode]);
 
   // تشغيل/تحديث معاينة الكاميرا
   useEffect(() => {
@@ -278,7 +464,8 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
         micStreamRef.current = stream;
         refreshDevices();
 
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const AudioCtx =
+          window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (AudioCtx) {
           ctx = new AudioCtx();
           const src = ctx.createMediaStreamSource(stream);
@@ -308,9 +495,10 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
     };
   }, [micEnabled, selectedMicId, noiseSuppression, echoCancellation, autoGainControl, micGain]);
 
-  // حلقة تركيب الفيديو الحي (الشاشة + الكاميرا + الخلفية + تحسين الصورة)
+  // حلقة تركيب الفيديو الحي (الشاشة + الكاميرا + العزل الحقيقي + الخلفيات)
   useEffect(() => {
     let active = true;
+
     const drawBackground = (ctx: CanvasRenderingContext2D, w: number, h: number, mode: BgMode) => {
       if (mode === 'chalkboard') {
         const g = ctx.createLinearGradient(0, 0, w, h);
@@ -327,7 +515,26 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
       } else if (mode === 'warm') {
         const g = ctx.createLinearGradient(0, 0, w, h);
         g.addColorStop(0, '#451a03');
-        g.addColorStop(1, '#78350f');
+        g.addColorStop(1, '#92400e');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      } else if (mode === 'minimal-light') {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, '#f8fafc');
+        g.addColorStop(1, '#e2e8f0');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      } else if (mode === 'night-sky') {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, '#090d16');
+        g.addColorStop(1, '#312e81');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      } else if (mode === 'quran-wood') {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, '#2c1810');
+        g.addColorStop(0.5, '#4a2c1d');
+        g.addColorStop(1, '#1e100a');
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, w, h);
       } else if (mode === 'green') {
@@ -346,83 +553,70 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
       if (!vid || vid.readyState < 2) return;
       const cfg = liveCfgRef.current;
 
-      if (!offscreenCamRef.current) offscreenCamRef.current = document.createElement('canvas');
-      const oc = offscreenCamRef.current;
-      const procW = 320;
-      const procH = 180;
-      if (oc.width !== procW || oc.height !== procH) {
-        oc.width = procW;
-        oc.height = procH;
-      }
-      const octx = oc.getContext('2d', { willReadFrequently: true });
-      if (!octx) return;
-
-      octx.save();
-      octx.filter = `brightness(${cfg.brightness}%) contrast(${cfg.contrast}%) saturate(${cfg.saturation}%)`;
-      if (cfg.mirrorCam) {
-        octx.translate(procW, 0);
-        octx.scale(-1, 1);
-      }
-      octx.drawImage(vid, 0, 0, procW, procH);
-      octx.restore();
+      const drawMirroredVideo = (ctx: CanvasRenderingContext2D, w: number, h: number, extraFilter = '') => {
+        ctx.save();
+        ctx.filter = `${extraFilter} brightness(${cfg.brightness}%) contrast(${cfg.contrast}%) saturate(${cfg.saturation}%)`.trim();
+        if (cfg.mirrorCam) {
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(vid, 0, 0, w, h);
+        ctx.restore();
+      };
 
       if (cfg.bgMode === 'none') {
-        targetCtx.drawImage(oc, dx, dy, dw, dh);
-        return;
-      }
-
-      if (cfg.bgMode === 'blur') {
-        // خلفية ضبابية ناعمة + إبقاء الوسط حادًا
         targetCtx.save();
-        targetCtx.filter = 'blur(12px)';
-        targetCtx.drawImage(oc, dx, dy, dw, dh);
-        targetCtx.filter = 'none';
-        targetCtx.beginPath();
-        targetCtx.ellipse(dx + dw * 0.5, dy + dh * 0.52, dw * 0.34, dh * 0.44, 0, 0, Math.PI * 2);
-        targetCtx.clip();
-        targetCtx.drawImage(oc, dx, dy, dw, dh);
+        targetCtx.translate(dx, dy);
+        drawMirroredVideo(targetCtx, dw, dh);
         targetCtx.restore();
         return;
       }
 
-      // استبدال الخلفية (باستخدام إطار مرجعي إن التقطه المستخدم، أو قناع ذكي للوسط)
-      const bgCanvas = document.createElement('canvas');
-      bgCanvas.width = procW;
-      bgCanvas.height = procH;
-      const bctx = bgCanvas.getContext('2d');
-      if (!bctx) return;
-      drawBackground(bctx, procW, procH, cfg.bgMode);
-
-      const ref = bgRefPixelsRef.current;
-      const refSz = bgRefSizeRef.current;
-      if (ref && refSz.w === procW && refSz.h === procH) {
-        const frame = octx.getImageData(0, 0, procW, procH);
-        const bgImg = bctx.getImageData(0, 0, procW, procH);
-        const d = frame.data;
-        const b = bgImg.data;
-        const thresh = cfg.bgSensitivity * 2.2;
-        for (let i = 0; i < d.length; i += 4) {
-          const dr = Math.abs(d[i] - ref[i]);
-          const dg = Math.abs(d[i + 1] - ref[i + 1]);
-          const db = Math.abs(d[i + 2] - ref[i + 2]);
-          const diff = (dr + dg + db) / 3;
-          if (diff < thresh) {
-            d[i] = b[i];
-            d[i + 1] = b[i + 1];
-            d[i + 2] = b[i + 2];
-          }
+      const maskCanvas = segMaskCanvasRef.current;
+      if (maskCanvas) {
+        if (!personCutCanvasRef.current) personCutCanvasRef.current = document.createElement('canvas');
+        const pc = personCutCanvasRef.current;
+        if (pc.width !== 320 || pc.height !== 180) {
+          pc.width = 320;
+          pc.height = 180;
         }
-        octx.putImageData(frame, 0, 0);
-        targetCtx.drawImage(oc, dx, dy, dw, dh);
-      } else {
-        targetCtx.drawImage(bgCanvas, dx, dy, dw, dh);
-        targetCtx.save();
-        targetCtx.beginPath();
-        targetCtx.ellipse(dx + dw * 0.5, dy + dh * 0.54, dw * 0.36, dh * 0.46, 0, 0, Math.PI * 2);
-        targetCtx.clip();
-        targetCtx.drawImage(oc, dx, dy, dw, dh);
-        targetCtx.restore();
+        const pctx = pc.getContext('2d');
+        if (pctx) {
+          pctx.clearRect(0, 0, pc.width, pc.height);
+          drawMirroredVideo(pctx, pc.width, pc.height);
+          pctx.save();
+          pctx.globalCompositeOperation = 'destination-in';
+          if (cfg.mirrorCam) {
+            pctx.translate(pc.width, 0);
+            pctx.scale(-1, 1);
+          }
+          pctx.drawImage(maskCanvas, 0, 0, pc.width, pc.height);
+          pctx.restore();
+        }
+
+        // 1) رسم الخلفية (ضبابية أو خلفية بديلة)
+        if (cfg.bgMode === 'blur') {
+          targetCtx.save();
+          targetCtx.translate(dx, dy);
+          drawMirroredVideo(targetCtx, dw, dh, `blur(${cfg.bgBlurAmount}px)`);
+          targetCtx.restore();
+        } else {
+          targetCtx.save();
+          targetCtx.translate(dx, dy);
+          drawBackground(targetCtx, dw, dh, cfg.bgMode);
+          targetCtx.restore();
+        }
+
+        // 2) رسم الشخص المعزول بدقة فوق الخلفية
+        targetCtx.drawImage(pc, dx, dy, dw, dh);
+        return;
       }
+
+      // احتياط أثناء تحميل النموذج
+      targetCtx.save();
+      targetCtx.translate(dx, dy);
+      drawMirroredVideo(targetCtx, dw, dh);
+      targetCtx.restore();
     };
 
     const loop = () => {
@@ -443,24 +637,24 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
             renderCamProcessed(ctx, 0, 0, w, h);
           } else {
             drawBackground(ctx, w, h, cfg.bgMode === 'none' || cfg.bgMode === 'blur' ? 'studio' : cfg.bgMode);
-            ctx.fillStyle = 'rgba(255,255,255,0.88)';
-            ctx.font = 'bold 26px system-ui, sans-serif';
+            ctx.fillStyle = 'rgba(255,255,255,0.9)';
+            ctx.font = 'bold 24px system-ui, sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText('معاينة استوديو قِرْطَاس — جاهز للتسجيل', w / 2, h / 2 - 10);
-            ctx.font = '18px system-ui, sans-serif';
-            ctx.fillStyle = 'rgba(255,255,255,0.65)';
+            ctx.fillText('استوديو تسجيل قِرْطَاس — جاهز للشرح', w / 2, h / 2 - 12);
+            ctx.font = '16px system-ui, sans-serif';
+            ctx.fillStyle = 'rgba(255,255,255,0.7)';
             ctx.fillText(
               cfg.recordMode === 'screen'
-                ? 'اضغط «بدء التسجيل» لاختيار الشاشة أو نافذة الكتاب'
+                ? 'اضغط «بدء التسجيل» وسيتم تصغير هذه النافذة تلقائيًا لتشرح على الكتاب والسبورة بحرية'
                 : 'فعّل الكاميرا للمعاينة والتسجيل المباشر',
               w / 2,
-              h / 2 + 24,
+              h / 2 + 22,
             );
           }
 
-          // رسم الكاميرا العائمة (PiP) أثناء وضع الشاشة
+          // الكاميرا العائمة (PiP) أثناء تسجيل الشاشة
           if (cfg.recordMode === 'screen' && cfg.camEnabled && camVideoRef.current?.readyState && camVideoRef.current.readyState >= 2) {
-            const margin = Math.round(w * 0.025);
+            const margin = Math.round(w * 0.024);
             const pipW = Math.round(w * cfg.pipScale);
             const pipH = cfg.pipShape === 'circle' ? pipW : Math.round(pipW * 0.68);
             const px = cfg.pipPos.includes('left') ? margin : w - pipW - margin;
@@ -478,7 +672,7 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
             ctx.restore();
 
             ctx.save();
-            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+            ctx.strokeStyle = 'rgba(255,255,255,0.92)';
             ctx.lineWidth = 3;
             ctx.beginPath();
             if (cfg.pipShape === 'circle') {
@@ -501,31 +695,10 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
     };
   }, []);
 
-  const captureBackgroundReference = () => {
-    const vid = camVideoRef.current;
-    if (!vid || vid.readyState < 2) {
-      setRecordError('شغّل الكاميرا أولًا لالتقاط الخلفية الفارغة.');
-      return;
-    }
-    const c = document.createElement('canvas');
-    c.width = 320;
-    c.height = 180;
-    const ctx = c.getContext('2d');
-    if (!ctx) return;
-    if (mirrorCam) {
-      ctx.translate(c.width, 0);
-      ctx.scale(-1, 1);
-    }
-    ctx.drawImage(vid, 0, 0, c.width, c.height);
-    bgRefPixelsRef.current = ctx.getImageData(0, 0, c.width, c.height).data;
-    bgRefSizeRef.current = { w: c.width, h: c.height };
-    setHasBgRef(true);
-    setRecordError('');
-  };
-
   useEffect(() => {
     if (!recording) return;
     const t = window.setInterval(() => {
+      if (pausedRef.current) return;
       setElapsedSec((s) => {
         elapsedRef.current = s + 1;
         return s + 1;
@@ -536,6 +709,8 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
 
   const startRecording = async () => {
     setRecordError('');
+    setLastSavedPath('');
+    const tier = QUALITY_TIERS[qualityTier];
     try {
       const canvas = previewCanvasRef.current;
       if (!canvas) {
@@ -548,8 +723,11 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
           setRecordError('التقاط الشاشة غير متاح على هذا المتصفح؛ جرّب وضع «كاميرا المعلم» أو استخدم نسخة الكمبيوتر.');
           return;
         }
+        if (desktopBridge?.setCaptureSource && selectedSourceId) {
+          await desktopBridge.setCaptureSource(selectedSourceId);
+        }
         const screenStream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: fps },
+          video: { frameRate: tier.fps },
           audio: systemAudio,
         });
         screenStreamRef.current = screenStream;
@@ -565,11 +743,11 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
         return;
       }
 
-      // دمج الفيديو من Canvas + الصوت من المايك وصوت الشاشة
-      const canvasStream = canvas.captureStream(fps);
+      const canvasStream = canvas.captureStream(tier.fps);
       const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx && (micStreamRef.current || screenStreamRef.current?.getAudioTracks().length)) {
         const ctx = new AudioCtx();
         audioCtxRef.current = ctx;
@@ -602,7 +780,7 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
 
       const rec = new MediaRecorder(combined, {
         mimeType: mime,
-        videoBitsPerSecond: bitrateMbps * 1_000_000,
+        videoBitsPerSecond: Math.round(tier.mbps * 1_000_000),
       });
       recorderRef.current = rec;
 
@@ -622,12 +800,22 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
         await saveRecording(meta, blob).catch(() => {});
         setSavedRecordings(await listRecordings().catch(() => []));
 
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = name;
-        a.click();
-        URL.revokeObjectURL(url);
+        if (desktopBridge?.saveRecording) {
+          try {
+            const arr = new Uint8Array(await blob.arrayBuffer());
+            const saved = await desktopBridge.saveRecording(name, arr);
+            if (saved?.filePath) setLastSavedPath(saved.filePath);
+          } catch {
+            // fallback to browser download
+          }
+        } else {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = name;
+          a.click();
+          URL.revokeObjectURL(url);
+        }
 
         screenStreamRef.current?.getTracks().forEach((tr) => tr.stop());
         screenStreamRef.current = null;
@@ -636,7 +824,9 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
         audioCtxRef.current = null;
 
         setRecording(false);
+        setPaused(false);
         setElapsedSec(0);
+        onRestore();
       };
 
       screenStreamRef.current?.getVideoTracks()[0]?.addEventListener('ended', () => {
@@ -645,8 +835,26 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
 
       rec.start(1000);
       setRecording(true);
+      setPaused(false);
+
+      // تصغير الاستوديو تلقائيًا في وضع الشاشة لتتمكن من الشرح والكتابة بحرية دون إيقاف التسجيل
+      if (recordMode === 'screen') {
+        window.setTimeout(() => onMinimize(), 350);
+      }
     } catch {
       setRecordError('تم إلغاء التسجيل أو تعذّر الوصول إلى الشاشة/الكاميرا.');
+    }
+  };
+
+  const togglePause = () => {
+    const rec = recorderRef.current;
+    if (!rec) return;
+    if (rec.state === 'recording') {
+      rec.pause();
+      setPaused(true);
+    } else if (rec.state === 'paused') {
+      rec.resume();
+      setPaused(false);
     }
   };
 
@@ -662,413 +870,591 @@ export const ProToolsModal: React.FC<ProToolsModalProps> = ({
     return `${m}:${s}`;
   };
 
-  const canvasW = quality === '1080p' ? 1920 : 1280;
-  const canvasH = quality === '1080p' ? 1080 : 720;
+  const tierCfg = QUALITY_TIERS[qualityTier];
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="استوديو التسجيل والعرض والكاميرا">
-      <div className="modal-card wide" style={{ maxWidth: 920 }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <h2>
-            <Presentation size={18} color="var(--accent)" />
-            استوديو تسجيل الفيديو والكاميرا والعرض (OBS)
-          </h2>
-          <button className="icon-btn" onClick={onClose} aria-label="إغلاق">
-            <X size={18} />
+    <>
+      {/* شريط عائم للتسجيل عند تصغير الاستوديو حتى تشرح على الكتاب والسبورة بحرية */}
+      {minimized && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 18,
+            left: 18,
+            zIndex: 600,
+            background: 'var(--bg-elevated)',
+            border: '2px solid var(--danger)',
+            borderRadius: 999,
+            padding: '7px 14px',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.28)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          <span
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: '50%',
+              background: paused ? 'var(--amber)' : 'var(--danger)',
+              display: 'inline-block',
+            }}
+          />
+          <span style={{ fontWeight: 800, fontSize: 13, minWidth: 46 }}>
+            {recording ? fmtTime(elapsedSec) : 'جاهز'}
+          </span>
+          {recording && (
+            <>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={togglePause}
+                title={paused ? 'استئناف التسجيل' : 'إيقاف مؤقت'}
+              >
+                {paused ? <Play size={13} /> : <Pause size={13} />}
+                {paused ? 'استئناف' : 'مؤقت'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ background: 'var(--danger)', color: '#fff' }}
+                onClick={stopRecording}
+                title="إنهاء وحفظ الفيديو"
+              >
+                <Square size={13} /> إيقاف وحفظ
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onRestore}
+            title="فتح نافذة الاستوديو"
+          >
+            <Maximize2 size={13} /> الاستوديو
           </button>
         </div>
+      )}
 
-        <div className="modal-body" style={{ gap: 14 }}>
-          {/* معاينة البث والتسجيل */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
-            <div style={{ background: '#0b101b', borderRadius: 12, overflow: 'hidden', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}>
-              <canvas
-                ref={previewCanvasRef}
-                width={canvasW}
-                height={canvasH}
-                style={{ width: '100%', aspectRatio: '16 / 9', display: 'block', background: '#0b101b' }}
-              />
-              <div style={{ padding: '10px 12px', background: 'var(--bg-elevated)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {!recording ? (
-                    <button
-                      className="btn btn-primary btn-sm"
-                      disabled={!canDisplayCapture && !canCameraCapture}
-                      onClick={startRecording}
-                    >
-                      <Video size={14} /> بدء التسجيل المباشر
-                    </button>
-                  ) : (
-                    <button className="btn btn-sm" style={{ background: 'var(--danger)', color: '#fff' }} onClick={stopRecording}>
-                      <Square size={13} /> إيقاف وحفظ ({fmtTime(elapsedSec)})
-                    </button>
-                  )}
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      onClose();
-                      onStartPresentation();
-                    }}
-                  >
-                    <Presentation size={14} /> وضع العرض
-                  </button>
-                </div>
-                {recording && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 700, color: 'var(--danger)' }}>
-                    <Clock size={13} /> جارٍ التسجيل {fmtTime(elapsedSec)}
-                  </span>
+      {/* نافذة الاستوديو (تبقى مركّبة في الخلفية عند التصغير حتى لا ينقطع التسجيل!) */}
+      <div
+        className="modal-backdrop"
+        style={{ display: minimized ? 'none' : 'flex' }}
+        onClick={() => (recording ? onMinimize() : onClose())}
+        role="dialog"
+        aria-modal="true"
+        aria-label="استوديو التسجيل والعرض والكاميرا"
+      >
+        <div className="modal-card wide" style={{ maxWidth: 940 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-header">
+            <h2>
+              <Presentation size={18} color="var(--accent)" />
+              استوديو تسجيل الفيديو والكاميرا والعرض (OBS)
+            </h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {recording && (
+                <button
+                  type="button"
+                  className="btn btn-soft btn-sm"
+                  onClick={onMinimize}
+                  title="تصغير النافذة ومواصلة الشرح والتسجيل على الكتاب والسبورة"
+                >
+                  <Minimize2 size={14} /> تصغير ومواصلة الشرح
+                </button>
+              )}
+              <button
+                className="icon-btn"
+                onClick={() => (recording ? onMinimize() : onClose())}
+                aria-label={recording ? 'تصغير' : 'إغلاق'}
+                title={recording ? 'تصغير بدون إيقاف التسجيل' : 'إغلاق'}
+              >
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+
+          <div className="modal-body" style={{ gap: 14 }}>
+            {/* مسار الحفظ الواضح */}
+            <div
+              style={{
+                background: 'var(--accent-soft)',
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: '8px 12px',
+                fontSize: 12.5,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div>
+                <strong>مكان حفظ الفيديوهات: </strong>
+                <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: 11.5 }}>
+                  {isDesktop
+                    ? recordingsDir || 'Videos\\قِرْطَاس - التسجيلات'
+                    : 'داخل مكتبة تسجيلات قِرْطَاس + مجلد التنزيلات (Downloads)'}
+                </span>
+                {lastSavedPath && (
+                  <div style={{ color: 'var(--accent)', fontWeight: 700, marginTop: 2 }}>
+                    تم حفظ آخر تسجيل في: <span dir="ltr">{lastSavedPath}</span>
+                  </div>
                 )}
               </div>
-              {recordError && (
-                <div style={{ fontSize: 12, color: 'var(--danger)', padding: '6px 12px', background: 'var(--bg-elevated)' }}>
-                  {recordError}
-                </div>
+              {isDesktop && desktopBridge?.openRecordingsFolder && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => desktopBridge.openRecordingsFolder?.(lastSavedPath || undefined)}
+                >
+                  <FolderOpen size={14} /> فتح مجلد التسجيلات
+                </button>
               )}
             </div>
 
-            {/* لوحة التحكم في الكاميرا والخلفية والصوت */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {/* وضع التسجيل */}
-              <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Monitor size={14} color="var(--accent)" /> وضع التسجيل
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${recordMode === 'screen' ? 'btn-primary' : 'btn-soft'}`}
-                    onClick={() => setRecordMode('screen')}
-                  >
-                    <Monitor size={13} /> شاشة + كاميرا
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${recordMode === 'camera' ? 'btn-primary' : 'btn-soft'}`}
-                    onClick={() => {
-                      setRecordMode('camera');
-                      setCamEnabled(true);
-                    }}
-                  >
-                    <Camera size={13} /> كاميرا المعلم فقط
-                  </button>
-                </div>
-              </div>
-
-              {/* إعدادات الكاميرا والخلفية */}
-              <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Camera size={14} color="var(--accent)" /> الكاميرا والخلفية
-                  </span>
-                  <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 12 }}>
+              {/* المعاينة وأزرار التحكم */}
+              <div style={{ background: '#0b101b', borderRadius: 12, overflow: 'hidden', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}>
+                <canvas
+                  ref={previewCanvasRef}
+                  width={tierCfg.w}
+                  height={tierCfg.h}
+                  style={{ width: '100%', aspectRatio: '16 / 9', display: 'block', background: '#0b101b' }}
+                />
+                <div style={{ padding: '10px 12px', background: 'var(--bg-elevated)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {!recording ? (
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={!canDisplayCapture && !canCameraCapture}
+                        onClick={startRecording}
+                      >
+                        <Video size={14} /> بدء التسجيل المباشر
+                      </button>
+                    ) : (
+                      <>
+                        <button type="button" className="btn btn-soft btn-sm" onClick={togglePause}>
+                          {paused ? <Play size={13} /> : <Pause size={13} />}
+                          {paused ? 'استئناف' : 'إيقاف مؤقت'}
+                        </button>
+                        <button className="btn btn-sm" style={{ background: 'var(--danger)', color: '#fff' }} onClick={stopRecording}>
+                          <Square size={13} /> إيقاف وحفظ ({fmtTime(elapsedSec)})
+                        </button>
+                      </>
+                    )}
                     <button
-                      type="button"
-                      className={`btn btn-sm ${camEnabled ? 'btn-primary' : 'btn-soft'}`}
-                      onClick={() => setCamEnabled((v) => !v)}
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        if (recording) onMinimize();
+                        else onClose();
+                        onStartPresentation();
+                      }}
                     >
-                      {camEnabled ? 'الكاميرا مفعّلة' : 'تشغيل الكاميرا'}
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${mirrorCam ? 'btn-secondary' : 'btn-soft'}`}
-                      onClick={() => setMirrorCam((v) => !v)}
-                      title="عكس الصورة أفقيًا"
-                    >
-                      عكس
+                      <Presentation size={14} /> وضع العرض
                     </button>
                   </div>
+                  {recording && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 700, color: 'var(--danger)' }}>
+                      <Clock size={13} /> {fmtTime(elapsedSec)}
+                    </span>
+                  )}
                 </div>
-
-                {videoDevices.length > 0 && (
-                  <select
-                    className="input"
-                    style={{ height: 32, fontSize: 12 }}
-                    value={selectedCamId}
-                    onChange={(e) => setSelectedCamId(e.target.value)}
-                  >
-                    {videoDevices.map((d, i) => (
-                      <option key={d.deviceId || i} value={d.deviceId}>
-                        {d.label || `كاميرا ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
+                {recordError && (
+                  <div style={{ fontSize: 12, color: 'var(--danger)', padding: '6px 12px', background: 'var(--bg-elevated)' }}>
+                    {recordError}
+                  </div>
                 )}
+              </div>
 
-                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                  {(Object.keys(BG_LABELS) as BgMode[]).map((m) => (
+              {/* لوحة التحكم: مصدر الشاشة + الكاميرا + الخلفيات + المايك */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {/* اختيار وضع التسجيل والشاشة الداخلية أو الخارجية */}
+                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Monitor size={14} color="var(--accent)" /> وضع التسجيل والشاشة
+                    </span>
+                    {isDesktop && (
+                      <button type="button" className="btn btn-soft btn-sm" onClick={refreshCaptureSources} title="تحديث قائمة النوافذ والشاشات">
+                        <RefreshCw size={12} /> تحديث
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
-                      key={m}
                       type="button"
-                      className={`pen-preset-btn ${bgMode === m ? 'active' : ''}`}
-                      onClick={() => setBgMode(m)}
+                      className={`btn btn-sm ${recordMode === 'screen' ? 'btn-primary' : 'btn-soft'}`}
+                      onClick={() => setRecordMode('screen')}
                     >
-                      {BG_LABELS[m]}
+                      <Monitor size={13} /> مشاركة الشاشة / التطبيق
                     </button>
-                  ))}
-                  <label className="pen-preset-btn" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-                    <ImageIcon size={12} /> رفع صورة
-                    <input
-                      type="file"
-                      accept="image/*"
-                      hidden
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        setCustomBgUrl(URL.createObjectURL(f));
-                        setBgMode('custom');
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${recordMode === 'camera' ? 'btn-primary' : 'btn-soft'}`}
+                      onClick={() => {
+                        setRecordMode('camera');
+                        setCamEnabled(true);
                       }}
-                    />
-                  </label>
+                    >
+                      <Camera size={13} /> كاميرا المعلم فقط
+                    </button>
+                  </div>
+
+                  {recordMode === 'screen' && isDesktop && captureSources.length > 0 && (
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5 }}>
+                      <span>اختر الشاشة (الداخلية أو الخارجية / نافذة أخرى):</span>
+                      <select
+                        className="input"
+                        style={{ height: 32, fontSize: 12 }}
+                        value={selectedSourceId}
+                        onChange={async (e) => {
+                          const id = e.target.value;
+                          setSelectedSourceId(id);
+                          await desktopBridge?.setCaptureSource?.(id);
+                        }}
+                      >
+                        {captureSources.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.kind === 'screen' ? '🖥️ شاشة كاملة: ' : '🪟 نافذة: '}
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 </div>
 
-                {bgMode !== 'none' && bgMode !== 'blur' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5 }}>
-                    <button type="button" className="btn btn-soft btn-sm" onClick={captureBackgroundReference}>
-                      <RefreshCw size={12} /> {hasBgRef ? 'تحديث الخلفية الفارغة' : 'التقاط الخلفية الفارغة للعزل'}
-                    </button>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <span>حساسية العزل:</span>
+                {/* الكاميرا والعزل الحقيقي والخلفيات */}
+                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Camera size={14} color="var(--accent)" /> الكاميرا والعزل والخلفيات
+                      {bgMode !== 'none' && aiSegReady && (
+                        <span style={{ fontSize: 10.5, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '2px 6px', borderRadius: 99 }}>
+                          عزل ذكي نشط
+                        </span>
+                      )}
+                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${camEnabled ? 'btn-primary' : 'btn-soft'}`}
+                        onClick={() => setCamEnabled((v) => !v)}
+                      >
+                        {camEnabled ? 'مفعّلة' : 'تشغيل'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${mirrorCam ? 'btn-secondary' : 'btn-soft'}`}
+                        onClick={() => setMirrorCam((v) => !v)}
+                      >
+                        عكس
+                      </button>
+                    </div>
+                  </div>
+
+                  {videoDevices.length > 0 && (
+                    <select
+                      className="input"
+                      style={{ height: 32, fontSize: 12 }}
+                      value={selectedCamId}
+                      onChange={(e) => setSelectedCamId(e.target.value)}
+                    >
+                      {videoDevices.map((d, i) => (
+                        <option key={d.deviceId || i} value={d.deviceId}>
+                          {d.label || `كاميرا ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {(Object.keys(BG_LABELS) as BgMode[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`pen-preset-btn ${bgMode === m ? 'active' : ''}`}
+                        onClick={() => setBgMode(m)}
+                      >
+                        {BG_LABELS[m]}
+                      </button>
+                    ))}
+                    <label className="pen-preset-btn" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                      <ImageIcon size={12} /> صورة من جهازك
                       <input
-                        type="range"
-                        min={15}
-                        max={75}
-                        value={bgSensitivity}
-                        onChange={(e) => setBgSensitivity(Number(e.target.value))}
-                        style={{ width: 70 }}
+                        type="file"
+                        accept="image/*"
+                        hidden
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          setCustomBgUrl(URL.createObjectURL(f));
+                          setBgMode('custom');
+                        }}
                       />
                     </label>
                   </div>
-                )}
 
-                {recordMode === 'screen' && camEnabled && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
-                    <select className="input" style={{ width: 'auto', height: 28, fontSize: 11.5 }} value={pipPos} onChange={(e) => setPipPos(e.target.value as PipPos)}>
-                      <option value="bottom-left">أسفل يسار</option>
-                      <option value="bottom-right">أسفل يمين</option>
-                      <option value="top-left">أعلى يسار</option>
-                      <option value="top-right">أعلى يمين</option>
+                  {bgMode === 'blur' && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                      <span>درجة العزل والضبابية ({bgBlurAmount}px):</span>
+                      <input type="range" min={4} max={24} value={bgBlurAmount} onChange={(e) => setBgBlurAmount(Number(e.target.value))} style={{ flex: 1 }} />
+                    </label>
+                  )}
+
+                  {recordMode === 'screen' && camEnabled && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
+                      <select className="input" style={{ width: 'auto', height: 28, fontSize: 11.5 }} value={pipPos} onChange={(e) => setPipPos(e.target.value as PipPos)}>
+                        <option value="bottom-left">أسفل يسار</option>
+                        <option value="bottom-right">أسفل يمين</option>
+                        <option value="top-left">أعلى يسار</option>
+                        <option value="top-right">أعلى يمين</option>
+                      </select>
+                      <select className="input" style={{ width: 'auto', height: 28, fontSize: 11.5 }} value={pipShape} onChange={(e) => setPipShape(e.target.value as PipShape)}>
+                        <option value="circle">دائرية</option>
+                        <option value="rounded">مستطيلة</option>
+                      </select>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <span>الحجم:</span>
+                        <input type="range" min={0.14} max={0.38} step={0.02} value={pipScale} onChange={(e) => setPipScale(Number(e.target.value))} style={{ width: 65 }} />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* الصوت والمايك */}
+                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {micEnabled ? <Mic size={14} color="var(--accent)" /> : <MicOff size={14} color="var(--danger)" />}
+                      الصوت والميكروفون
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${micEnabled ? 'btn-primary' : 'btn-soft'}`}
+                      onClick={() => setMicEnabled((v) => !v)}
+                    >
+                      {micEnabled ? 'المايك مفعّل' : 'المايك مكتوم'}
+                    </button>
+                  </div>
+
+                  {audioDevices.length > 0 && (
+                    <select
+                      className="input"
+                      style={{ height: 32, fontSize: 12 }}
+                      value={selectedMicId}
+                      onChange={(e) => setSelectedMicId(e.target.value)}
+                    >
+                      {audioDevices.map((d, i) => (
+                        <option key={d.deviceId || i} value={d.deviceId}>
+                          {d.label || `ميكروفون ${i + 1}`}
+                        </option>
+                      ))}
                     </select>
-                    <select className="input" style={{ width: 'auto', height: 28, fontSize: 11.5 }} value={pipShape} onChange={(e) => setPipShape(e.target.value as PipShape)}>
-                      <option value="circle">إطار دائري</option>
-                      <option value="rounded">إطار مستطيل</option>
-                    </select>
+                  )}
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
+                    <span>قوة المايك ({Math.round(micGain * 100)}%):</span>
+                    <input type="range" min={0} max={2} step={0.1} value={micGain} onChange={(e) => setMicGain(Number(e.target.value))} style={{ flex: 1 }} />
+                  </div>
+
+                  <div style={{ height: 6, background: 'var(--bg-subtle)', borderRadius: 99, overflow: 'hidden' }}>
+                    <div style={{ width: `${Math.round(micLevel * 100)}%`, height: '100%', background: micLevel > 0.85 ? 'var(--danger)' : 'var(--accent)', transition: 'width 60ms linear' }} />
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 11.5 }}>
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <span>الحجم:</span>
-                      <input type="range" min={0.14} max={0.38} step={0.02} value={pipScale} onChange={(e) => setPipScale(Number(e.target.value))} style={{ width: 65 }} />
+                      <input type="checkbox" checked={noiseSuppression} onChange={(e) => setNoiseSuppression(e.target.checked)} />
+                      عزل الضوضاء
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <input type="checkbox" checked={echoCancellation} onChange={(e) => setEchoCancellation(e.target.checked)} />
+                      منع الصدى
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <input type="checkbox" checked={autoGainControl} onChange={(e) => setAutoGainControl(e.target.checked)} />
+                      توازن تلقائي
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <input type="checkbox" checked={systemAudio} onChange={(e) => setSystemAudio(e.target.checked)} />
+                      صوت الجهاز
                     </label>
                   </div>
-                )}
-              </div>
-
-              {/* إعدادات الصوت والمايك */}
-              <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {micEnabled ? <Mic size={14} color="var(--accent)" /> : <MicOff size={14} color="var(--danger)" />}
-                    الصوت والميكروفون
-                  </span>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${micEnabled ? 'btn-primary' : 'btn-soft'}`}
-                    onClick={() => setMicEnabled((v) => !v)}
-                  >
-                    {micEnabled ? 'المايك مفعّل' : 'المايك مكتوم'}
-                  </button>
-                </div>
-
-                {audioDevices.length > 0 && (
-                  <select
-                    className="input"
-                    style={{ height: 32, fontSize: 12 }}
-                    value={selectedMicId}
-                    onChange={(e) => setSelectedMicId(e.target.value)}
-                  >
-                    {audioDevices.map((d, i) => (
-                      <option key={d.deviceId || i} value={d.deviceId}>
-                        {d.label || `ميكروفون ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
-                  <span>قوة المايك ({Math.round(micGain * 100)}%):</span>
-                  <input type="range" min={0} max={2} step={0.1} value={micGain} onChange={(e) => setMicGain(Number(e.target.value))} style={{ flex: 1 }} />
-                </div>
-
-                <div style={{ height: 6, background: 'var(--bg-subtle)', borderRadius: 99, overflow: 'hidden' }} title="مؤشر مستوى الصوت الحي">
-                  <div style={{ width: `${Math.round(micLevel * 100)}%`, height: '100%', background: micLevel > 0.85 ? 'var(--danger)' : 'var(--accent)', transition: 'width 60ms linear' }} />
-                </div>
-
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 11.5 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <input type="checkbox" checked={noiseSuppression} onChange={(e) => setNoiseSuppression(e.target.checked)} />
-                    عزل الضوضاء
-                  </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <input type="checkbox" checked={echoCancellation} onChange={(e) => setEchoCancellation(e.target.checked)} />
-                    منع الصدى
-                  </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <input type="checkbox" checked={autoGainControl} onChange={(e) => setAutoGainControl(e.target.checked)} />
-                    توازن تلقائي
-                  </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <input type="checkbox" checked={systemAudio} onChange={(e) => setSystemAudio(e.target.checked)} />
-                    صوت الجهاز
-                  </label>
                 </div>
               </div>
             </div>
-          </div>
 
-          {/* تحسين جودة الصورة والفيديو */}
-          <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', fontSize: 12 }}>
-            <span style={{ fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Sliders size={14} color="var(--accent)" /> تحسين الجودة والصورة:
-            </span>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              الدقة:
-              <select className="input" style={{ width: 'auto', height: 28, fontSize: 11.5 }} value={quality} onChange={(e) => setQuality(e.target.value as QualityPreset)}>
-                <option value="720p">720p HD</option>
-                <option value="1080p">1080p Full HD</option>
+            {/* التحكم في جودة وحجم الفيديو وتحسين الصورة */}
+            <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', fontSize: 12 }}>
+              <span style={{ fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Sliders size={14} color="var(--accent)" /> الجودة وحجم الملف:
+              </span>
+              <select
+                className="input"
+                style={{ width: 'auto', height: 30, fontSize: 12 }}
+                value={qualityTier}
+                onChange={(e) => setQualityTier(e.target.value as QualityTier)}
+              >
+                {(Object.keys(QUALITY_TIERS) as QualityTier[]).map((k) => (
+                  <option key={k} value={k}>
+                    {QUALITY_TIERS[k].label} — {QUALITY_TIERS[k].approxPerMin}
+                  </option>
+                ))}
               </select>
-            </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              الإطارات:
-              <select className="input" style={{ width: 'auto', height: 28, fontSize: 11.5 }} value={fps} onChange={(e) => setFps(Number(e.target.value) as 30 | 60)}>
-                <option value={30}>30 FPS</option>
-                <option value={60}>60 FPS</option>
-              </select>
-            </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              معدل البت:
-              <select className="input" style={{ width: 'auto', height: 28, fontSize: 11.5 }} value={bitrateMbps} onChange={(e) => setBitrateMbps(Number(e.target.value))}>
-                <option value={2.5}>متوسط (2.5 Mbps)</option>
-                <option value={5}>عالي (5 Mbps)</option>
-                <option value={8}>فائق (8 Mbps)</option>
-              </select>
-            </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Sparkles size={12} color="var(--accent)" /> سطوع ({brightness}%):
-              <input type="range" min={80} max={140} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} style={{ width: 65 }} />
-            </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              تباين ({contrast}%):
-              <input type="range" min={85} max={140} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} style={{ width: 65 }} />
-            </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              تشبع ({saturation}%):
-              <input type="range" min={80} max={140} value={saturation} onChange={(e) => setSaturation(Number(e.target.value))} style={{ width: 65 }} />
-            </label>
-          </div>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Sparkles size={12} color="var(--accent)" /> سطوع ({brightness}%):
+                <input type="range" min={80} max={140} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} style={{ width: 65 }} />
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                تباين ({contrast}%):
+                <input type="range" min={85} max={140} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} style={{ width: 65 }} />
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                تشبع ({saturation}%):
+                <input type="range" min={80} max={140} value={saturation} onChange={(e) => setSaturation(Number(e.target.value))} style={{ width: 65 }} />
+              </label>
+            </div>
 
-          {savedRecordings.length > 0 && (
+            {previewVideoUrl && (
+              <div style={{ background: '#0b101b', borderRadius: 10, padding: 8, border: '1px solid var(--border)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, color: '#fff', fontSize: 12 }}>
+                  <span>معاينة التسجيل المحفوظ</span>
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    onClick={() => {
+                      URL.revokeObjectURL(previewVideoUrl);
+                      setPreviewVideoUrl('');
+                    }}
+                  >
+                    إغلاق المعاينة
+                  </button>
+                </div>
+                <video src={previewVideoUrl} controls autoPlay style={{ width: '100%', maxHeight: 280, borderRadius: 8 }} />
+              </div>
+            )}
+
+            {savedRecordings.length > 0 && (
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Video size={16} color="var(--accent)" />
+                  التسجيلات المحفوظة على جهازك ({savedRecordings.length})
+                </h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {savedRecordings.map((rec) => (
+                    <div
+                      key={rec.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '8px 12px',
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {rec.name}
+                        </strong>
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                          {fmtTime(rec.durationSec)} • {formatBytes(rec.sizeBytes)} • {formatRelativeDate(rec.createdAt)}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          className="btn btn-soft btn-sm"
+                          onClick={async () => {
+                            const blob = await loadRecordingBlob(rec.id);
+                            if (!blob) return;
+                            if (previewVideoUrl) URL.revokeObjectURL(previewVideoUrl);
+                            setPreviewVideoUrl(URL.createObjectURL(blob));
+                          }}
+                          title="تشغيل ومعاينة الفيديو"
+                        >
+                          <Play size={13} /> تشغيل
+                        </button>
+                        <button
+                          className="btn btn-soft btn-sm"
+                          onClick={async () => {
+                            const blob = await loadRecordingBlob(rec.id);
+                            if (!blob) return;
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = rec.name;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          title="تنزيل الفيديو"
+                        >
+                          <Download size={13} /> تنزيل
+                        </button>
+                        <button
+                          className="icon-btn"
+                          style={{ width: 28, height: 28, color: 'var(--danger)' }}
+                          onClick={async () => {
+                            await deleteRecording(rec.id);
+                            setSavedRecordings(await listRecordings());
+                          }}
+                          title="حذف التسجيل"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <h3 style={{ margin: '0 0 8px', fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Video size={16} color="var(--accent)" />
-                التسجيلات المحفوظة على جهازك ({savedRecordings.length})
+                <Keyboard size={16} color="var(--accent)" />
+                اختصارات لوحة المفاتيح
               </h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {savedRecordings.map((rec) => (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 6 }}>
+                {SHORTCUTS.map((s) => (
                   <div
-                    key={rec.id}
+                    key={s.key}
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       gap: 8,
-                      padding: '8px 12px',
+                      padding: '6px 10px',
                       background: 'var(--bg-elevated)',
                       border: '1px solid var(--border)',
                       borderRadius: 8,
-                      fontSize: 12.5,
+                      fontSize: 12,
                     }}
                   >
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {rec.name}
-                      </strong>
-                      <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                        {fmtTime(rec.durationSec)} • {formatBytes(rec.sizeBytes)} • {formatRelativeDate(rec.createdAt)}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <button
-                        className="btn btn-soft btn-sm"
-                        onClick={async () => {
-                          const blob = await loadRecordingBlob(rec.id);
-                          if (!blob) return;
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = rec.name;
-                          a.click();
-                          URL.revokeObjectURL(url);
-                        }}
-                        title="تنزيل الفيديو"
-                      >
-                        <Download size={13} /> تنزيل
-                      </button>
-                      <button
-                        className="icon-btn"
-                        style={{ width: 28, height: 28, color: 'var(--danger)' }}
-                        onClick={async () => {
-                          await deleteRecording(rec.id);
-                          setSavedRecordings(await listRecordings());
-                        }}
-                        title="حذف التسجيل"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
+                    <span style={{ color: 'var(--text-secondary)' }}>{s.desc}</span>
+                    <kbd
+                      style={{
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 5,
+                        padding: '2px 6px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {s.key}
+                    </kbd>
                   </div>
                 ))}
               </div>
             </div>
-          )}
-
-          <div>
-            <h3 style={{ margin: '0 0 8px', fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Keyboard size={16} color="var(--accent)" />
-              اختصارات لوحة المفاتيح
-            </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 6 }}>
-              {SHORTCUTS.map((s) => (
-                <div
-                  key={s.key}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '6px 10px',
-                    background: 'var(--bg-elevated)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    fontSize: 12,
-                  }}
-                >
-                  <span style={{ color: 'var(--text-secondary)' }}>{s.desc}</span>
-                  <kbd
-                    style={{
-                      background: 'var(--bg-subtle)',
-                      border: '1px solid var(--border)',
-                      borderRadius: 5,
-                      padding: '2px 6px',
-                      fontSize: 11,
-                      fontWeight: 600,
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {s.key}
-                  </kbd>
-                </div>
-              ))}
-            </div>
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 };
