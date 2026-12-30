@@ -1473,6 +1473,38 @@ button:disabled {
   }
 }
 
+@media (max-width: 760px) {
+  .reader-toolbar {
+    height: auto;
+    min-height: var(--toolbar-h);
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .toolbar-group:first-child {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .doc-title-btn {
+    max-width: none;
+    flex: 1;
+    text-align: start;
+  }
+  .toolbar-group-actions {
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: visible;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    padding: 2px 0 4px;
+    gap: 5px;
+    justify-content: flex-start;
+  }
+  .toolbar-group-actions > * {
+    flex-shrink: 0;
+  }
+}
+
 @media (max-width: 560px) {
   .home-header {
     padding: 10px 14px;
@@ -1490,12 +1522,71 @@ button:disabled {
     display: none !important;
   }
   .reader-toolbar {
-    padding: 0 8px;
+    padding: 6px 8px;
   }
   .pdf-viewport {
     padding: 14px 8px 56px;
     gap: 14px;
   }
+}
+
+.pen-size-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 2px 4px;
+  flex-shrink: 0;
+}
+.pen-step-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: background var(--transition), transform var(--transition);
+}
+.pen-step-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.pen-step-btn:active {
+  transform: scale(0.95);
+}
+.pen-size-badge {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+  user-select: none;
+}
+.pen-preset-btn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.pen-preset-btn.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
 }
 
 /* ================= Phase 2-6 Writing Toolbar & Whiteboard ================= */

@@ -794,7 +794,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </span>
         </div>
 
-        <div className="toolbar-group">
+        <div className="toolbar-group toolbar-group-actions">
           {inkToolbarOpen && (
             <>
               <button className="icon-btn" disabled={!canUndoAnn && !canUndoPage} onClick={() => (canUndoAnn ? onUndoAnn() : onUndoPage())} title="تراجع (Ctrl+Z)" aria-label="تراجع">
@@ -1176,8 +1176,45 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           />
         </div>
 
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }} title="حجم القلم (0.5 - 30)">
-          <span>{toolSettings.size}px</span>
+        <div className="pen-size-stepper" title="حجم القلم الثابت (محفوظ تلقائيًا)">
+          <button
+            type="button"
+            className="pen-step-btn"
+            onClick={() => {
+              const step = toolSettings.size <= 3 ? 0.5 : 1;
+              const next = Math.max(0.5, Number((toolSettings.size - step).toFixed(1)));
+              onUpdateToolSettings({ size: next });
+            }}
+            title="تصغير حجم القلم"
+            aria-label="تصغير حجم القلم"
+          >
+            −
+          </button>
+          <span className="pen-size-badge">{toolSettings.size}px</span>
+          <button
+            type="button"
+            className="pen-step-btn"
+            onClick={() => {
+              const step = toolSettings.size < 3 ? 0.5 : 1;
+              const next = Math.min(30, Number((toolSettings.size + step).toFixed(1)));
+              onUpdateToolSettings({ size: next });
+            }}
+            title="تكبير حجم القلم"
+            aria-label="تكبير حجم القلم"
+          >
+            +
+          </button>
+          {[1, 2, 4, 8].map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className={`pen-preset-btn ${toolSettings.size === preset ? 'active' : ''}`}
+              onClick={() => onUpdateToolSettings({ size: preset })}
+              title={`تثبيت حجم القلم على ${preset}`}
+            >
+              {preset}
+            </button>
+          ))}
           <input
             type="range"
             min={0.5}
@@ -1185,9 +1222,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             step={0.5}
             value={toolSettings.size}
             onChange={(e) => onUpdateToolSettings({ size: Number(e.target.value) })}
-            style={{ width: 66 }}
+            style={{ width: 92 }}
+            aria-label="شريط حجم القلم"
           />
-        </label>
+        </div>
 
         <label className="hide-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }} title="شفافية الحبر">
           <span>{Math.round((toolSettings.opacity ?? 1) * 100)}%</span>

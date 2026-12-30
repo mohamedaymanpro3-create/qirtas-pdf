@@ -1,5 +1,5 @@
 const electron = require('electron');
-const { app, BrowserWindow, shell, ipcMain } = electron;
+const { app, BrowserWindow, shell, ipcMain, session, desktopCapturer } = electron;
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -202,6 +202,35 @@ function startLocalServer(distDir, stateAccessor) {
 }
 
 async function createWindow() {
+  if (session && session.defaultSession) {
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      const allowed = new Set([
+        'media',
+        'display-capture',
+        'mediaKeySystem',
+        'fullscreen',
+        'clipboard-read',
+        'clipboard-sanitized-write',
+      ]);
+      callback(allowed.has(permission));
+    });
+    if (typeof session.defaultSession.setDisplayMediaRequestHandler === 'function' && desktopCapturer) {
+      session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+        try {
+          const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
+          const qirtasWin = sources.find((s) => s.name && s.name.includes('قِرْطَاس')) || sources.find((s) => s.id.startsWith('screen:')) || sources[0];
+          if (qirtasWin) {
+            callback({ video: qirtasWin, audio: 'loopback' });
+          } else {
+            callback({});
+          }
+        } catch {
+          callback({});
+        }
+      });
+    }
+  }
+
   const distDir = path.join(__dirname, '..', 'dist');
   const started = await startLocalServer(distDir);
   server = started.server;

@@ -110,6 +110,24 @@ const DEFAULT_TOOL_SETTINGS: ToolSettings = {
   pressureSensitivity: true,
 };
 
+const TOOL_SETTINGS_STORAGE_KEY = 'qirtas_tool_settings_v1';
+
+function loadSavedToolSettings(): ToolSettings {
+  try {
+    const raw = localStorage.getItem(TOOL_SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_TOOL_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<ToolSettings>;
+    return {
+      ...DEFAULT_TOOL_SETTINGS,
+      ...parsed,
+      tool: 'read',
+      size: typeof parsed.size === 'number' && parsed.size >= 0.5 && parsed.size <= 30 ? parsed.size : DEFAULT_TOOL_SETTINGS.size,
+    };
+  } catch {
+    return DEFAULT_TOOL_SETTINGS;
+  }
+}
+
 export function App() {
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
   const [docs, setDocs] = useState<StoredDocumentMeta[]>([]);
@@ -129,7 +147,7 @@ export function App() {
     future: [],
   });
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
-  const [toolSettings, setToolSettings] = useState<ToolSettings>(DEFAULT_TOOL_SETTINGS);
+  const [toolSettings, setToolSettings] = useState<ToolSettings>(loadSavedToolSettings);
   const [savedSignatures, setSavedSignatures] = useState<SavedSignature[]>([]);
   const [whiteboardPages, setWhiteboardPages] = useState<WhiteboardPage[]>([]);
   const [quotes, setQuotes] = useState<QuoteItem[]>([]);
@@ -972,7 +990,20 @@ export function App() {
           onPageChange={(lastPage) => scheduleMetaSave({ lastPage })}
           onZoomChange={(lastZoom) => scheduleMetaSave({ lastZoom })}
           onUpdatePrefs={updatePrefs}
-          onUpdateToolSettings={(patch) => setToolSettings((prev) => ({ ...prev, ...patch }))}
+          onUpdateToolSettings={(patch) =>
+            setToolSettings((prev) => {
+              const next = { ...prev, ...patch };
+              try {
+                localStorage.setItem(
+                  TOOL_SETTINGS_STORAGE_KEY,
+                  JSON.stringify({ ...next, tool: 'read' }),
+                );
+              } catch {
+                // ignore quota errors
+              }
+              return next;
+            })
+          }
           onSelectAnnotation={setSelectedAnnId}
           onAddAnnotation={handleAddAnnotation}
           onUpdateAnnotation={handleUpdateAnnotation}
